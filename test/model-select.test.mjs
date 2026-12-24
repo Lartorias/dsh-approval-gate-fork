@@ -38,6 +38,7 @@ let llmScript = null
 const llmRequests = []
 const routes = new Map()
 let approvalHandler = null
+let modelControllerCatalog = null
 
 const textScript = (text) => () => (async function* () {
   yield { type: 'text-delta', text }
@@ -69,6 +70,7 @@ const ctx = {
   },
   get(name) {
     if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'workbuddy', model: 'deepseek-v4.1-flash' }) }
+    if (name === 'modelController' && modelControllerCatalog) return { catalog: async () => modelControllerCatalog }
     return undefined
   },
   timeout(ms) { return new Promise((resolve) => { const t = setTimeout(() => resolve('timeout'), ms); t.unref?.() }) },
@@ -112,6 +114,7 @@ const modelKey = (p, m) => JSON.stringify([p, m])
   assert.match(client, /React\.createElement\('select',\s*\{[^}]*aria-label': '判定模型'/s, 'model <select> control missing')
   assert.match(client, /跟随全局默认模型/, 'follow-global option copy missing')
   assert.match(client, /保存模型/, 'save-model button missing')
+  assert.match(client, /刷新模型目录/, 'refresh-catalog button missing')
   assert.match(client, /React\.createElement\('optgroup'/, 'models should be grouped by provider')
   assert.match(client, /op: 'set', kind: 'judgeModel'/, 'client must save via judgeModel config op')
 }
@@ -217,5 +220,33 @@ assert.equal(llmRequests[0].provider, 'workbuddy'); assert.equal(llmRequests[0].
 r = await callRoute(modelsRoute)
 assert.deepEqual(r.json.current, { provider: 'workbuddy', model: 'glm-5' })
 
-console.log('PASS: model-select suite — catalog endpoint, provider groups, save/validate, actual judge request switching, reset to global default, unrelated writes preserve selection')
+// ── 7. Primary source is the host's modelController.catalog() (same catalog as the DSH model selector) ──
+modelControllerCatalog = {
+  groups: [
+    { id: 'mc-primary', name: '模型菜单提供方', models: [{ id: 'm1', name: 'Model One', description: '来自 modelController' }] },
+    { id: 'empty-group', name: 'Empty Group', models: [] },
+  ],
+  failures: [{ id: 'bad-provider', name: '坏提供方', message: 'catalog timeout' }],
+  default: { provider: 'mc-primary', model: 'm1' },
+}
+r = await callRoute(modelsRoute)
+assert.equal(r.code, 200); assert.equal(r.json.ok, true)
+assert.equal(r.json.source, 'modelController.catalog', 'must prefer the same catalog projection as the DSH model selector')
+assert.deepEqual(r.json.defaultModel, { provider: 'mc-primary', model: 'm1' })
+assert.equal(r.json.providers.some((p) => p.id === 'empty-group'), false, 'empty groups are filtered like the native selector')
+assert.deepEqual(r.json.providers.find((p) => p.id === 'mc-primary').models, [
+  { provider: 'mc-primary', id: 'm1', name: 'Model One', description: '来自 modelController' },
+])
+assert.equal(r.json.providers.find((p) => p.id === 'bad-provider').error, 'catalog timeout')
+// selection validation and resolution also use the primary catalog
+r = await callRoute(rules, { method: 'POST', body: { op: 'set', kind: 'judgeModel', value: { provider: 'mc-primary', model: 'm1' } } })
+assert.equal(r.code, 200); assert.equal(r.json.ok, true)
+assert.deepEqual(readAllow().judgeModel, { provider: 'mc-primary', model: 'm1' })
+out = await judgeOnceWithScript(textScript('SAFE'))
+assert.equal(out, 'allowed-once')
+assert.equal(llmRequests[0].provider, 'mc-primary'); assert.equal(llmRequests[0].model, 'm1')
+r = await callRoute(rules, { method: 'POST', body: { op: 'set', kind: 'judgeModel', value: { provider: 'workbuddy', model: 'glm-5' } } })
+assert.equal(r.code, 400, 'models outside the primary modelController catalog must be rejected even if the raw llm mock lists them')
+
+console.log('PASS: model-select suite — catalog endpoint, provider groups, modelController primary source, save/validate, actual judge request switching, reset to global default, unrelated writes preserve selection')
 rmSync(TEST_HOME, { recursive: true, force: true })

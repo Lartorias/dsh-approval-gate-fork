@@ -18,7 +18,7 @@ writeFileSync(join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml'), '[]\n', 'ut
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 assert.equal(manifest.name, 'dsh-approval-gate-fork')
-assert.equal(manifest.version, '0.5.0-fork.5')
+assert.equal(manifest.version, '0.5.0-fork.6')
 assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
 assert.match(patch, /id:\s*dsh-approval-gate-fork/)

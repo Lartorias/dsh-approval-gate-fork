@@ -28,6 +28,7 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 ## 0.5.0-fork.5 新增：判定模型可选
 
 - 设置页新增「判定模型」下拉框：默认选项 **跟随全局默认模型**（显示当前全局默认的 `provider / model`），其余选项按已注册提供方分组列出 `ctx.llm.listProviders()` + `ctx.llm.listModels(provider)` 当前公布的模型。
+- `0.5.0-fork.6`：模型目录优先读取宿主 `modelController.catalog()`（与 DSH 自身模型选择器同一份目录投影，自动过滤空分组并带失败项），不可用时回退到 `llm.listProviders()` + `llm.listModels()`；设置页增加「刷新模型目录」按钮并显示目录读取失败原因。本地 `link:` 源码更新后，宿主代码需一次插件重新加载/重组或重启 DSH 才会生效；客户端下拉框随之重新读取。
 - 选择并保存后写入 `~/.dsh/auto-approve/allowlist.json` 的 `judgeModel: { provider, model }`；设为跟随全局默认时写回 `null`。修改热更新，仅影响之后的自动审批判定（Flash 风险判定与同类验证），**不会修改你的对话默认模型，也不影响已有会话当前使用的模型**。
 - 保存时校验所选模型确实存在于当前模型目录中；未知提供方、目录外模型、加载失败的提供方模型会被拒绝，不会写入配置。部分提供方目录读取失败不影响其他提供方；模型目录接口为 `GET /api/auto-approve/models`。
 - 如果所选模型随后不可用或调用失败，判定仍按原有 fail-safe 重试一次后转人工，不会因此自动放行。清空选择或选「跟随全局默认模型」即可恢复原行为。
@@ -73,10 +74,10 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 本包尚未发布到 npm。安装固定版本标签：
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.5
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.6
 ```
 
-把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.5` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
+把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.6` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
 
 若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
 

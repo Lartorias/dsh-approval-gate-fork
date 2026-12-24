@@ -1137,6 +1137,41 @@ export default {
 
     /** 读取当前已注册提供方与模型目录（供设置页选择判定模型） */
     const listModelCatalog = async () => {
+      // 首选与 DSH 模型选择器完全相同的宿主目录（分组、失败项、默认值都来自同一个投影）
+      try {
+        const mc = ctx.get('modelController')
+        if (mc && typeof mc.catalog === 'function') {
+          const cat = await mc.catalog()
+          if (cat && Array.isArray(cat.groups)) {
+            const providers = []
+            for (const g of cat.groups) {
+              const gid = String((g && g.id) || '')
+              if (!gid) continue
+              const models = (Array.isArray(g.models) ? g.models : [])
+                .map((m) => ({
+                  provider: gid,
+                  id: String((m && (m.id || m.model)) || ''),
+                  name: String((m && (m.name || m.id || m.model)) || ''),
+                  description: m && m.description ? String(m.description) : '',
+                }))
+                .filter((m) => m.id)
+              if (models.length > 0) providers.push({ id: gid, name: String((g && g.name) || gid), models, error: '' })
+            }
+            for (const f of (Array.isArray(cat.failures) ? cat.failures : [])) {
+              const fid = String((f && f.id) || '')
+              if (!fid || providers.some((p) => p.id === fid)) continue
+              providers.push({ id: fid, name: String((f && f.name) || fid), models: [], error: String((f && f.message) || '模型目录加载失败') })
+            }
+            const def = cat.default && typeof cat.default.provider === 'string' && cat.default.provider && typeof cat.default.model === 'string' && cat.default.model
+              ? { provider: String(cat.default.provider), model: String(cat.default.model) }
+              : null
+            reloadConfig()
+            return { source: 'modelController.catalog', providers, defaultModel: def, current: config.judgeModel || null }
+          }
+        }
+      } catch (error) {
+        console.error(`[${NAME}] modelController.catalog() failed, falling back to llm registry`, error)
+      }
       let list = []
       try {
         if (llm && typeof llm.listProviders === 'function') list = llm.listProviders() || []
@@ -1183,7 +1218,7 @@ export default {
         console.error(`[${NAME}] agentDefaultModel.currentSelection() failed`, error)
       }
       reloadConfig()
-      return { providers, defaultModel, current: config.judgeModel || null }
+      return { source: 'llm.registry', providers, defaultModel, current: config.judgeModel || null }
     }
 
     /** 保存判定模型选择：null = 跟随全局默认；否则必须存在于当前 llm 模型目录 */

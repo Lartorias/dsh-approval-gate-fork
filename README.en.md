@@ -25,6 +25,7 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 ## New in 0.5.0-fork.5: selectable judge model
 
 - Settings adds a **Judge model** dropdown. The default choice is **Follow global default model** (showing the current global `provider / model`); other choices are grouped by registered provider from the models currently advertised by `ctx.llm.listProviders()` + `ctx.llm.listModels(provider)`.
+- `0.5.0-fork.6`: the catalog now prefers the host's `modelController.catalog()` (the same provider-grouped projection used by DSH's own model selector, filtering empty groups and carrying failure entries), falling back to `llm.listProviders()` + `llm.listModels()`. Settings adds a **Refresh model catalog** button and shows the concrete load error. After updating a local `link:` checkout, host code becomes active after one plugin reload/recomposition or a DSH restart; the client dropdown then refetches.
 - Saving persists `judgeModel: { provider, model }` in `~/.dsh/auto-approve/allowlist.json`; choosing follow-global writes `null`. The change is hot-reloaded and affects only later auto-approval judgments (Flash risk judgment and similarity verification) — **it does not change your conversation default model or the model an existing session is using**.
 - Saving validates that the model exists in the current catalog: unknown providers, unlisted models, and providers whose catalog failed to load are rejected without writing the config. One failing provider does not break the rest of the catalog; the catalog endpoint is `GET /api/auto-approve/models`.
 - If the selected model later becomes unavailable or a call fails, the existing fail-safe behavior applies: one retry, then fall back to a human instead of auto-approving. Choose follow-global (or reset to `null`) to restore the original behavior.
@@ -70,10 +71,10 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 This package is not published on npm. Install the pinned release tag:
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.5
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.6
 ```
 
-Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.5` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
+Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.6` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
 
 If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
 

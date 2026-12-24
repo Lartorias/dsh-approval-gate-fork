@@ -1,6 +1,6 @@
 {
   "name": "dsh-approval-gate-fork",
-  "version": "0.5.0-fork.5",
+  "version": "0.5.0-fork.6",
   "description": "DeepSeek Harness 自动审批门控（个人维护分支）：基于上游 0.5.0 修复 DSH 0.4 兼容性，Flash 风险预判、安全自动放行、危险转人工与审批历史 UI",
   "type": "module",
   "main": "./src/index.mjs",

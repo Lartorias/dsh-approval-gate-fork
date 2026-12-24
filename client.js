@@ -837,6 +837,7 @@ window.__ModuleLoader__.load({
       const [timeoutMs, setTimeoutMs] = React.useState('20000')
       const [modelCatalog, setModelCatalog] = React.useState(null)
       const [modelChoice, setModelChoice] = React.useState('__default__')
+      const [modelError, setModelError] = React.useState(null)
 
       const load = function () {
         fetch('/api/auto-approve/rules', { headers: { 'cache-control': 'no-cache' } })
@@ -856,11 +857,19 @@ window.__ModuleLoader__.load({
           })
           .catch(function (e) { setError('加载规则失败：' + String((e && e.message) || e)) })
         fetch('/api/auto-approve/models', { headers: { 'cache-control': 'no-cache' } })
-          .then(function (r) { return r.json() })
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status)
+            return r.json()
+          })
           .then(function (data) {
-            if (data && data.ok) setModelCatalog(data)
-            else setModelCatalog({ providers: [], defaultModel: null })
-          }).catch(function () { setModelCatalog({ providers: [], defaultModel: null }) })
+            if (data && data.ok) { setModelError(null); setModelCatalog(data) } else {
+              setModelError((data && data.error) || '模型目录返回无效数据')
+              setModelCatalog({ providers: [], defaultModel: null })
+            }
+          }).catch(function (e) {
+            setModelError(String((e && e.message) || e))
+            setModelCatalog({ providers: [], defaultModel: null })
+          })
       }
       React.useEffect(function () { load() }, [])
 
@@ -1039,9 +1048,17 @@ window.__ModuleLoader__.load({
               disabled: busy,
               onClick: saveModel,
             }, '保存模型'),
+            React.createElement('button', {
+              type: 'button',
+              className: 'ag-set-btn',
+              disabled: busy,
+              onClick: function () { setModelCatalog(null); setModelError(null); load() },
+            }, '刷新模型目录'),
           ),
           React.createElement('p', { className: 'ag-set-card-sub' }, '当前生效：' + effectiveModel),
-          !modelCatalog
+          modelError
+            ? React.createElement('p', { className: 'ag-set-err' }, '模型目录读取失败：' + modelError + '（请确认宿主插件已重新加载，或点「刷新模型目录」重试）')
+            : !modelCatalog
             ? React.createElement('p', { className: 'ag-set-note' }, '正在读取模型目录…')
             : ((catalogData.providers || []).length === 0
                 ? React.createElement('p', { className: 'ag-set-note' }, '未读取到可用的模型目录；仍可使用全局默认模型。')
