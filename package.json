@@ -30,6 +30,14 @@
     "自动审批"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lartorias/dsh-approval-gate-fork.git"
+  },
+  "homepage": "https://github.com/Lartorias/dsh-approval-gate-fork",
+  "bugs": {
+    "url": "https://github.com/Lartorias/dsh-approval-gate-fork/issues"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

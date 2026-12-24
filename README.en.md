@@ -80,15 +80,25 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 
 ## Install
 
-### From GitHub (recommended)
+### From npm (recommended)
 
-This package is not published on npm. Install the pinned release tag:
+The package is published on npm as `dsh-approval-auto`. Install the exact version:
+
+```sh
+dsh plugin --profile desktop add dsh-approval-auto@1.0.2
+```
+
+Replace `desktop` with your profile name. Omitting `@1.0.2` installs the registry `latest`; pin an exact version for reproducible environments.
+
+### From GitHub (alternative)
+
+You can also install the pinned release tag directly:
 
 ```sh
 dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.2
 ```
 
-Replace `desktop` with your profile name. Pinning `#v1.0.2` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
+Replace `desktop` with your profile name. Pinning `#v1.0.2` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, this command is unavailable; use npm or the local development install instead.
 
 If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
 
@@ -104,11 +114,13 @@ Once the bundle is enabled, the `auto-approve` permission preset is supplied by 
 
 ### Upgrade
 
-Install a newer release tag:
+Upgrade to a specific npm version:
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<new-tag>
+dsh plugin --profile desktop add dsh-approval-auto@<version>
 ```
+
+Alternatively install a newer GitHub tag: `dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<new-tag>`.
 
 Restart DSH or reload when prompted by the plugin manager. When no judge model is selected in Settings, the judge follows `agentDefaultModel.currentSelection()`, not temporary model changes within a session; once saved, the selected model is used. After upgrading from `<=0.5.0-fork.3`, the old inline profile block is no longer needed: plugin disposal removes it automatically, or you can delete it manually using the migration note above.
 
@@ -120,7 +132,7 @@ After cloning the repository, install the checkout directory directly:
 dsh plugin --profile desktop add "<absolute path to your clone>"
 ```
 
-This records a `link:` dependency in the profile, which is suitable for development only; keep the directory in place. Use the pinned GitHub tag above for reproducible installation.
+This records a `link:` dependency in the profile, which is suitable for development only; keep the directory in place. Use the exact npm version or pinned GitHub tag above for reproducible installation.
 
 ## Test
 

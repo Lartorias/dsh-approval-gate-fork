@@ -83,15 +83,25 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 
 ## 安装
 
-### 从 GitHub 安装（推荐）
+### 从 npm 安装（推荐）
 
-本包尚未发布到 npm。安装固定版本标签：
+已发布到 npm 的包名为 `dsh-approval-auto`。安装精确版本：
+
+```sh
+dsh plugin --profile desktop add dsh-approval-auto@1.0.2
+```
+
+把 `desktop` 换成实际使用的 profile。省略 `@1.0.2` 会安装 registry 上的 `latest` 版本；对外复现环境建议锁定精确版本。
+
+### 从 GitHub 安装（备选）
+
+也可以直接安装固定版本标签：
 
 ```sh
 dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.2
 ```
 
-把 `desktop` 换成实际使用的 profile。`#v1.0.2` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
+`#v1.0.2` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，该命令不可用；此时请使用 npm 安装或本地开发安装。
 
 若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
 
@@ -107,11 +117,13 @@ dsh plugin --profile desktop remove dsh-approval-gate
 
 ### 升级
 
-安装新的版本标签即可：
+从 npm 升级到指定版本：
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<新标签>
+dsh plugin --profile desktop add dsh-approval-auto@<版本>
 ```
+
+或继续使用 GitHub 固定标签：`dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<新标签>`。
 
 升级后如提示需要重新加载，重启 DSH 或按插件管理器提示操作。旧会话若未采用新预设，可能需要再次执行 `/permission auto-approve`。从 `<=0.5.0-fork.3` 升级后，旧版写在 profile 里的预设块不再需要，可在插件禁用/卸载时自动清理，或按上面的迁移说明手动删除。
 
@@ -123,7 +135,7 @@ dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<新标
 dsh plugin --profile desktop add "<克隆仓库的绝对路径>"
 ```
 
-本地目录会以 `link:` 方式记录在 profile 中，适合开发调试；该路径不能移动或删除。对外使用和可复现安装请采用上面的 GitHub 固定标签方式。
+本地目录会以 `link:` 方式记录在 profile 中，适合开发调试；该路径不能移动或删除。对外使用和可复现安装请采用上面的 npm 精确版本或 GitHub 固定标签方式。
 
 未在设置页选择判定模型时，插件跟随全局默认模型 `agentDefaultModel.currentSelection()`，不跟随单次会话的临时模型切换；选择后改用设置页保存的模型。
 
