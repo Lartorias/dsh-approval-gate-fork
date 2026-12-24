@@ -18,7 +18,7 @@ writeFileSync(join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml'), '[]\n', 'ut
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 assert.equal(manifest.name, 'dsh-approval-gate-fork')
-assert.equal(manifest.version, '0.5.0-fork.4')
+assert.equal(manifest.version, '0.5.0-fork.5')
 assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
 assert.match(patch, /id:\s*dsh-approval-gate-fork/)
@@ -89,7 +89,7 @@ assert.equal(typeof approvalHandler, 'function', 'approval/request listener regi
 assert.deepEqual([...routes.keys()].sort(), [
   '/api/auto-approve/diff', '/api/auto-approve/events', '/api/auto-approve/revert',
   '/api/auto-approve/rules', '/api/auto-approve/setup', '/api/auto-approve/snapshots-clear',
-  '/api/auto-approve/snapshots-stats', '/api/auto-approve/turn-grant',
+  '/api/auto-approve/snapshots-stats', '/api/auto-approve/turn-grant', '/api/auto-approve/models',
 ].sort(), 'plugin API routes registered')
 
 const session = { id: 'test-session', header: { cwd: TEST_HOME } }

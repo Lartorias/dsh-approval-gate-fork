@@ -78,6 +78,7 @@ window.__ModuleLoader__.load({
 .ag-set-input:focus{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent)}
 .ag-set-input::placeholder{color:var(--dsw-alias-label-caption)}
 .ag-set-input-num{width:96px}
+.ag-set-model-select{flex:1 1 280px;min-width:220px;max-width:100%;padding:0 8px}
 .ag-set-btn{box-sizing:border-box;height:32px;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;border:1px solid var(--dsw-alias-border-l2);background:transparent;border-radius:16px;justify-content:center;align-items:center;gap:4px;padding:0 14px;font-size:13px;line-height:20px;display:inline-flex;white-space:nowrap}
 .ag-set-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
 .ag-set-btn:disabled{opacity:.4;cursor:default}
@@ -821,6 +822,9 @@ window.__ModuleLoader__.load({
       if (d === '用户自定义') return 'user'
       return 'default'
     }
+    function modelKey(provider, model) {
+      return JSON.stringify([String(provider || ''), String(model || '')])
+    }
 
     function RulesSettings(props) {
       const [snapshot, setSnapshot] = React.useState(null)
@@ -831,6 +835,8 @@ window.__ModuleLoader__.load({
       const [newRule, setNewRule] = React.useState({ tool: '', mode: '', category: '', contains: '' })
       const [threshold, setThreshold] = React.useState('3')
       const [timeoutMs, setTimeoutMs] = React.useState('20000')
+      const [modelCatalog, setModelCatalog] = React.useState(null)
+      const [modelChoice, setModelChoice] = React.useState('__default__')
 
       const load = function () {
         fetch('/api/auto-approve/rules', { headers: { 'cache-control': 'no-cache' } })
@@ -840,12 +846,21 @@ window.__ModuleLoader__.load({
               setSnapshot(data)
               setThreshold(String(data.config.riskyThreshold))
               setTimeoutMs(String(data.config.judgeTimeoutMs))
+              setModelChoice(data.config.judgeModel && data.config.judgeModel.provider && data.config.judgeModel.model
+                ? modelKey(data.config.judgeModel.provider, data.config.judgeModel.model)
+                : '__default__')
               setError(null)
             } else {
               setError('加载规则失败：' + JSON.stringify(data).slice(0, 200))
             }
           })
           .catch(function (e) { setError('加载规则失败：' + String((e && e.message) || e)) })
+        fetch('/api/auto-approve/models', { headers: { 'cache-control': 'no-cache' } })
+          .then(function (r) { return r.json() })
+          .then(function (data) {
+            if (data && data.ok) setModelCatalog(data)
+            else setModelCatalog({ providers: [], defaultModel: null })
+          }).catch(function () { setModelCatalog({ providers: [], defaultModel: null }) })
       }
       React.useEffect(function () { load() }, [])
 
@@ -925,6 +940,53 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const saveModel = function () {
+        if (busy) return
+        let value = null
+        if (modelChoice !== '__default__') {
+          let pair = null
+          try { pair = JSON.parse(modelChoice) } catch (e) { pair = null }
+          if (!Array.isArray(pair) || pair.length !== 2) { showFeedback('无效的模型选择', false); return }
+          value = { provider: String(pair[0]), model: String(pair[1]) }
+        }
+        api({ op: 'set', kind: 'judgeModel', value: value }).then(function (res) {
+          if (res && res.ok) {
+            const label = value ? (value.provider + ' / ' + value.model) : '跟随全局默认模型'
+            showFeedback('判定模型已更新为：' + label + '（热更新，仅影响后续判定）')
+          }
+        })
+      }
+      const catalogData = modelCatalog || { providers: [], defaultModel: null }
+      const globalDefault = catalogData.defaultModel
+      const effectiveModel = cfg.judgeModel && cfg.judgeModel.provider && cfg.judgeModel.model
+        ? (cfg.judgeModel.provider + ' / ' + cfg.judgeModel.model)
+        : ('全局默认' + (globalDefault ? ('（' + globalDefault.provider + ' / ' + globalDefault.model + '）') : '（模型信息未读取到，使用内置回退）'))
+      const modelOptions = [
+        React.createElement('option', { key: '__default__', value: '__default__' },
+          '跟随全局默认模型' + (globalDefault ? ('（' + globalDefault.provider + ' / ' + globalDefault.model + '）') : '')),
+      ]
+      const knownModelKeys = new Set()
+      for (const p of (catalogData.providers || [])) {
+        const options = (p.models || []).map(function (m) {
+          const key = modelKey(m.provider || p.id, m.id)
+          knownModelKeys.add(key)
+          const label = (m.name && m.name !== m.id ? (m.name + '（' + m.id + '）') : m.id) + (m.description ? (' — ' + m.description) : '')
+          return React.createElement('option', { key: key, value: key }, label)
+        })
+        if (options.length > 0) {
+          modelOptions.push(React.createElement('optgroup', { key: 'p-' + p.id, label: (p.name || p.id) + ' · ' + p.id }, options))
+        } else if (p.error) {
+          modelOptions.push(React.createElement('option', { key: 'err-' + p.id, value: '__unavailable_' + p.id, disabled: true }, (p.name || p.id) + '：模型目录加载失败'))
+        }
+      }
+      if (cfg.judgeModel && cfg.judgeModel.provider && cfg.judgeModel.model) {
+        const savedKey = modelKey(cfg.judgeModel.provider, cfg.judgeModel.model)
+        if (!knownModelKeys.has(savedKey)) {
+          modelOptions.push(React.createElement('option', { key: savedKey, value: savedKey },
+            cfg.judgeModel.provider + ' / ' + cfg.judgeModel.model + '（当前模型目录中未找到）'))
+        }
+      }
+
       return React.createElement('div', { className: 'ag-set' },
         React.createElement('h3', { className: 'ag-set-title' }, '自动审批'),
         React.createElement('p', { className: 'ag-set-intro' },
@@ -955,6 +1017,37 @@ window.__ModuleLoader__.load({
             }, '重新检查'),
             !setup.configured ? React.createElement('span', { className: 'ag-set-note' }, '插件包启用并重启 DSH 后生效') : null,
           ),
+        ),
+
+        // ---- 判定模型卡片 ----
+        React.createElement('div', { className: 'ag-set-card' },
+          React.createElement('div', { className: 'ag-set-card-head' },
+            React.createElement('div', { className: 'ag-set-card-title' }, '判定模型'),
+            React.createElement('p', { className: 'ag-set-card-sub' },
+              '自动审批的风险判定与同类验证使用这里选择的模型；默认跟随全局默认模型。可选列表来自当前进程已注册的模型目录，所选模型会写入本插件的 allowlist.json，不会修改你的对话默认模型。修改后热更新，只影响后续判定请求。')),
+          React.createElement('div', { className: 'ag-set-row' },
+            React.createElement('select', {
+              className: 'ag-set-input ag-set-model-select',
+              value: modelChoice,
+              disabled: busy,
+              'aria-label': '判定模型',
+              onChange: function (e) { setModelChoice(e.target.value) },
+            }, modelOptions),
+            React.createElement('button', {
+              type: 'button',
+              className: 'ag-set-btn ag-set-btn-primary',
+              disabled: busy,
+              onClick: saveModel,
+            }, '保存模型'),
+          ),
+          React.createElement('p', { className: 'ag-set-card-sub' }, '当前生效：' + effectiveModel),
+          !modelCatalog
+            ? React.createElement('p', { className: 'ag-set-note' }, '正在读取模型目录…')
+            : ((catalogData.providers || []).length === 0
+                ? React.createElement('p', { className: 'ag-set-note' }, '未读取到可用的模型目录；仍可使用全局默认模型。')
+                : ((catalogData.providers || []).some(function (p) { return p.error })
+                    ? React.createElement('p', { className: 'ag-set-note' }, '部分提供方的模型目录加载失败，见下拉框中的不可用项；其他模型不受影响。')
+                    : null)),
         ),
 
         // ---- 管道总览 ----

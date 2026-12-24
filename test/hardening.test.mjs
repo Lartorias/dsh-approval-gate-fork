@@ -27,7 +27,7 @@ const {
   extractOperationFingerprint, matchRule, diffLines,
 } = mod
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
-assert.equal(manifest.version, '0.5.0-fork.4')
+assert.equal(manifest.version, '0.5.0-fork.5')
 const clientSrc = readFileSync(join(ROOT, 'client.js'), 'utf8')
 assert.match(clientSrc, /data-plugin-css', 'dsh-approval-gate-fork'/)
 assert.doesNotMatch(clientSrc, /id: 'dsh-approval-gate\.(notice|history|settings)'/)

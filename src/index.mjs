@@ -602,6 +602,7 @@ function getRulesSnapshot(setupState) {
       hardCategories: config.hardCategories || [],
       riskyThreshold: config.riskyThreshold || 3,
       judgeTimeoutMs: config.judgeTimeoutMs || 20000,
+      judgeModel: config.judgeModel || null,
       learning: { enabled: learning.enabled !== false }
     },
     learning: {
@@ -911,6 +912,7 @@ function defaultConfig() {
     hardCategories: [...DEFAULT_HARD_CATEGORIES],
     riskyThreshold: 3,
     judgeTimeoutMs: 20000,
+    judgeModel: null,
     learning: { enabled: true }
   }
 }
@@ -938,6 +940,11 @@ function validateAllowlistShape(raw) {
     }
   }
   if (raw.learning !== undefined && !isPlainObject(raw.learning)) return 'learning 必须是对象'
+  if (raw.judgeModel !== undefined && raw.judgeModel !== null) {
+    if (!isPlainObject(raw.judgeModel)) return 'judgeModel 必须是对象或 null'
+    if (typeof raw.judgeModel.provider !== 'string' || !raw.judgeModel.provider.trim()) return 'judgeModel.provider 必须是非空字符串'
+    if (typeof raw.judgeModel.model !== 'string' || !raw.judgeModel.model.trim()) return 'judgeModel.model 必须是非空字符串'
+  }
   return true
 }
 
@@ -964,6 +971,9 @@ function normalizeConfig(raw) {
   cfg.riskyThreshold = Number.isFinite(rt) && rt >= 1 ? Math.floor(rt) : 3
   const jt = Number(src.judgeTimeoutMs)
   cfg.judgeTimeoutMs = Number.isFinite(jt) ? Math.min(MAX_JUDGE_TIMEOUT_MS, Math.max(MIN_JUDGE_TIMEOUT_MS, Math.floor(jt))) : 20000
+  cfg.judgeModel = isPlainObject(src.judgeModel) && typeof src.judgeModel.provider === 'string' && src.judgeModel.provider.trim() && typeof src.judgeModel.model === 'string' && src.judgeModel.model.trim()
+    ? { provider: src.judgeModel.provider.trim(), model: src.judgeModel.model.trim() }
+    : null
   cfg.learning = { ...base.learning, ...(isPlainObject(src.learning) ? src.learning : {}) }
   return cfg
 }
@@ -1125,6 +1135,87 @@ export default {
       return getSetupState(catalog)
     }
 
+    /** 读取当前已注册提供方与模型目录（供设置页选择判定模型） */
+    const listModelCatalog = async () => {
+      let list = []
+      try {
+        if (llm && typeof llm.listProviders === 'function') list = llm.listProviders() || []
+      } catch (error) {
+        console.error(`[${NAME}] llm.listProviders() failed`, error)
+      }
+      const providers = []
+      for (const p of Array.isArray(list) ? list : []) {
+        const pid = typeof p === 'string' ? p : String((p && p.id) || '')
+        if (!pid) continue
+        const entry = {
+          id: pid,
+          name: (p && typeof p === 'object' && p.name) ? String(p.name) : pid,
+          models: [],
+          error: '',
+        }
+        try {
+          if (llm && typeof llm.listModels === 'function') {
+            const models = await llm.listModels(pid)
+            entry.models = (Array.isArray(models) ? models : [])
+              .map((m) => ({
+                provider: String((m && m.provider) || pid),
+                id: String((m && (m.id || m.model)) || ''),
+                name: String((m && (m.name || m.id || m.model)) || ''),
+                description: m && m.description ? String(m.description) : '',
+              }))
+              .filter((m) => m.id)
+          }
+        } catch (error) {
+          entry.error = String((error && error.message) || error)
+          console.error(`[${NAME}] llm.listModels(${pid}) failed`, error)
+        }
+        providers.push(entry)
+      }
+      let defaultModel = null
+      try {
+        const sel = agentDefaultModel && typeof agentDefaultModel.currentSelection === 'function'
+          ? agentDefaultModel.currentSelection()
+          : null
+        if (sel && typeof sel.provider === 'string' && sel.provider && typeof sel.model === 'string' && sel.model) {
+          defaultModel = { provider: sel.provider, model: sel.model }
+        }
+      } catch (error) {
+        console.error(`[${NAME}] agentDefaultModel.currentSelection() failed`, error)
+      }
+      reloadConfig()
+      return { providers, defaultModel, current: config.judgeModel || null }
+    }
+
+    /** 保存判定模型选择：null = 跟随全局默认；否则必须存在于当前 llm 模型目录 */
+    const setJudgeModelSelection = async (value) => {
+      reloadConfig()
+      const saved = JSON.stringify(config)
+      let next = null
+      const isReset = value === null || value === undefined || value === '' || value === 'global'
+      if (!isReset) {
+        if (!isPlainObject(value) || typeof value.provider !== 'string' || typeof value.model !== 'string' || !value.provider.trim() || !value.model.trim()) {
+          return { ok: false, error: 'judgeModel 必须是 { provider, model } 或 null（跟随全局默认模型）' }
+        }
+        const provider = value.provider.trim()
+        const model = value.model.trim()
+        const catalog = await listModelCatalog()
+        const entry = catalog.providers.find((p) => p.id === provider)
+        if (!entry) return { ok: false, error: `未知的模型提供方：${provider}` }
+        if (!entry.models.some((m) => m.provider === provider && m.id === model)) {
+          return { ok: false, error: `模型 ${provider}/${model} 不在当前可用模型目录中` }
+        }
+        next = { provider, model }
+      }
+      config.judgeModel = next
+      if (!saveJson(ALLOWLIST_PATH, config)) {
+        config = JSON.parse(saved)
+        const err = configStore.error
+        return { ok: false, error: `保存判定模型失败${err ? '（' + err + '）' : ''}` }
+      }
+      audit(`CONFIG  judgeModel → ${next ? next.provider + '/' + next.model : '跟随全局默认模型'}`)
+      return { ok: true, set: true, value: next }
+    }
+
     // ---- “本轮对话全部批准”临时授权（仅内存，绝不跨轮/跨重启持久化）----
     // state='arming'：客户端已选择该选项，正在等待当前这次人工审批以 allowed-once 结算；
     // state='active'：当前请求已获批，本轮后续所有越界请求直接自动放行；turn/end 时立即删除。
@@ -1228,6 +1319,11 @@ export default {
                 const body = await readBody(req)
                 const op = String(body.op || '')
                 const kind = String(body.kind || '')
+                if (kind === 'judgeModel') {
+                  if (op !== 'set') return send(400, { ok: false, error: 'judgeModel 使用 set 操作' })
+                  const result = await setJudgeModelSelection(body.value)
+                  return send(result.ok ? 200 : 400, result)
+                }
                 const result = applyRuleOp(op, kind, body.value)
                 return send(result.ok ? 200 : 400, result)
               }
@@ -1275,6 +1371,7 @@ export default {
     let offSnapStatsRoute = null
     let offSnapClearRoute = null
     let offTurnGrantRoute = null
+    let offModelsRoute = null
 
     /** 投递消息到会话（撤销指令）；复用 workspace-panels 的 chatSend 机制 */
     const sendToSession = async (sessionId, content) => {
@@ -1469,6 +1566,21 @@ export default {
           },
         })
 
+        // ---- 判定模型目录（设置页下拉框）----
+        offModelsRoute = ctx.webServer.register({
+          kind: 'exact',
+          path: '/api/auto-approve/models',
+          handler: async (req, res) => {
+            try {
+              if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ok: false, error: 'method not allowed' })
+              const catalog = await listModelCatalog()
+              return send(res, 200, { ok: true, ...catalog })
+            } catch (e) {
+              send(res, 400, { ok: false, error: String((e && e.message) || e) })
+            }
+          },
+        })
+
         // ---- 本轮对话全部批准：状态查询 / 启用 / 手动恢复逐次审批 ----
         offTurnGrantRoute = ctx.webServer.register({
           kind: 'exact',
@@ -1537,6 +1649,7 @@ export default {
       if (offSnapStatsRoute) { try { offSnapStatsRoute() } catch (e) {} }
       if (offSnapClearRoute) { try { offSnapClearRoute() } catch (e) {} }
       if (offTurnGrantRoute) { try { offTurnGrantRoute() } catch (e) {} }
+      if (offModelsRoute) { try { offModelsRoute() } catch (e) {} }
       turnGrants.clear()
       pendingHumans.clear()
       // 干净退出：旧版本写进 profile 的预设在这里恢复；新版本的预设由 bundle 层自动随插件移除
@@ -1544,6 +1657,11 @@ export default {
     })
 
     const resolveModel = () => {
+      // 设置页显式选择的判定模型优先；未选择（null）时跟随全局默认模型
+      const chosen = config.judgeModel
+      if (chosen && typeof chosen.provider === 'string' && chosen.provider && typeof chosen.model === 'string' && chosen.model) {
+        return { provider: chosen.provider, model: chosen.model }
+      }
       try {
         const sel = agentDefaultModel && typeof agentDefaultModel.currentSelection === 'function'
           ? agentDefaultModel.currentSelection()

@@ -22,6 +22,13 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 
 > Security boundary: the Flash judge only sees the tool name, target sandbox mode, and the natural-language justification written by the agent being gated — not the actual command arguments or diff. Hard-risk categories rely on the model classifying that justification correctly and are not a deterministic barrier against malicious commands or prompt injection. Keyword deny lists and hand-written allow rules are maintained by you.
 
+## New in 0.5.0-fork.5: selectable judge model
+
+- Settings adds a **Judge model** dropdown. The default choice is **Follow global default model** (showing the current global `provider / model`); other choices are grouped by registered provider from the models currently advertised by `ctx.llm.listProviders()` + `ctx.llm.listModels(provider)`.
+- Saving persists `judgeModel: { provider, model }` in `~/.dsh/auto-approve/allowlist.json`; choosing follow-global writes `null`. The change is hot-reloaded and affects only later auto-approval judgments (Flash risk judgment and similarity verification) — **it does not change your conversation default model or the model an existing session is using**.
+- Saving validates that the model exists in the current catalog: unknown providers, unlisted models, and providers whose catalog failed to load are rejected without writing the config. One failing provider does not break the rest of the catalog; the catalog endpoint is `GET /api/auto-approve/models`.
+- If the selected model later becomes unavailable or a call fails, the existing fail-safe behavior applies: one retry, then fall back to a human instead of auto-approving. Choose follow-global (or reset to `null`) to restore the original behavior.
+
 ## Clean exit in 0.5.0-fork.4: disabling/uninstalling restores the original setup
 
 - **The preset lives in the bundle layer**: `auto-approve` is contributed by the package's own `cordis.patch.yml` bundle patch, which overrides the `permission` row during composition. Disabling or uninstalling the bundle removes that layer together with the plugin, so the permission chooser returns to the native `read-only / workspace-write / danger-full-access` entries without editing the profile back.
@@ -63,10 +70,10 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 This package is not published on npm. Install the pinned release tag:
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.4
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.5
 ```
 
-Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.4` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
+Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.5` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
 
 If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
 
@@ -88,7 +95,7 @@ Install a newer release tag:
 dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<new-tag>
 ```
 
-Restart DSH or reload when prompted by the plugin manager. The default model used by the judge follows `agentDefaultModel.currentSelection()`, not temporary model changes within a session. After upgrading from `<=0.5.0-fork.3`, the old inline profile block is no longer needed: plugin disposal removes it automatically, or you can delete it manually using the migration note above.
+Restart DSH or reload when prompted by the plugin manager. When no judge model is selected in Settings, the judge follows `agentDefaultModel.currentSelection()`, not temporary model changes within a session; once saved, the selected model is used. After upgrading from `<=0.5.0-fork.3`, the old inline profile block is no longer needed: plugin disposal removes it automatically, or you can delete it manually using the migration note above.
 
 ### Local development install
 
@@ -106,7 +113,7 @@ This records a `link:` dependency in the profile, which is suitable for developm
 npm test
 ```
 
-The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains five groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions), and the clean-exit suite (bundle-layer preset, no runtime profile writes, legacy whole-entry/preset-only/custom-preserved/CRLF cleanup, disposal backup).
+The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains six groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions), the clean-exit suite (bundle-layer preset, no runtime profile writes, legacy whole-entry/preset-only/custom-preserved/CRLF cleanup, disposal backup), and the model-select suite (catalog endpoint, provider grouping, save validation, actual judge request switching, reset to follow-global, unrelated rule writes preserving the selection).
 
 ## License
 
