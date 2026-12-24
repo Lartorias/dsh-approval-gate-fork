@@ -264,11 +264,15 @@ window.__ModuleLoader__.load({
         title = '等待人工审批：' + (notice.justification || notice.reason || '')
         tagText = '人工审批中'
         glyph = React.createElement('span', { className: 'ag-notice-glyph-warn' }, '◔')
+      } else if (kind === 'manual-closed') {
+        title = '未放行：' + (notice.justification || notice.reason || '')
+        tagText = notice.outcome === 'cancelled' ? '已取消 · 未放行' : '未完成 · 未放行'
+        glyph = React.createElement('span', { className: 'ag-notice-glyph-err' }, '✕')
       } else if (kind === 'manual-approved') {
         const lc = notice.learningCount !== undefined ? notice.learningCount : null
         const th = notice.threshold || 3
         title = '人工审批通过：' + (notice.justification || notice.reason || '')
-        tagText = lc !== null ? ('学习 ' + lc + '/' + th + '，满 ' + th + ' 次后自动放行') : '人工审批通过'
+        tagText = lc !== null ? ('学习 ' + lc + '/' + th + '，满 ' + th + ' 次后精确/同类放行') : '人工审批通过'
         glyph = React.createElement('span', { className: 'ag-notice-glyph-warn' }, '✓')
       } else if (kind === 'manual-rejected') {
         title = '已拒绝：' + (notice.justification || notice.reason || '')
@@ -280,7 +284,7 @@ window.__ModuleLoader__.load({
         tagText = '自动放行 · ' + label
         glyph = React.createElement(GlyphCheck, null)
       }
-      const cardCls = 'ag-notice-card' + (isPending ? ' ag-notice-card-pending' : isManual ? ' ag-notice-card-manual' : '')
+      const cardCls = 'ag-notice-card' + (isPending ? ' ag-notice-card-pending' : (isManual || kind === 'manual-closed') ? ' ag-notice-card-manual' : '')
       return React.createElement('div', { className: 'ag-notice' },
         React.createElement('div', { className: cardCls },
           React.createElement('span', { className: 'ag-notice-glyph' }, glyph),
@@ -290,7 +294,7 @@ window.__ModuleLoader__.load({
               React.createElement('span', { className: 'ag-notice-text' }, title),
             ),
             React.createElement('div', { className: 'ag-notice-meta' },
-              React.createElement('span', { className: isPending ? 'ag-tag-warn' : kind === 'manual-rejected' ? 'ag-tag-err' : kind === 'manual-approved' ? 'ag-tag-warn' : 'ag-tag' + (VERDICT_NEUTRAL.has(notice.verdict) ? ' ag-tag-neutral' : '') }, tagText),
+              React.createElement('span', { className: isPending ? 'ag-tag-warn' : (kind === 'manual-rejected' || kind === 'manual-closed') ? 'ag-tag-err' : kind === 'manual-approved' ? 'ag-tag-warn' : 'ag-tag' + (VERDICT_NEUTRAL.has(notice.verdict) ? ' ag-tag-neutral' : '') }, tagText),
               React.createElement('span', { className: 'ag-time' }, fmtTime(notice.ts)),
             ),
           ),
@@ -347,9 +351,10 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({ sessionId: sessionId, eventId: eventId }),
         }).then(function (r) { return r.json() }).then(function (res) {
           if (res && res.ok) {
-            setRevertMsg('撤销指令已发送到对话框，AI 将按指令恢复文件')
+            setRevertMsg('已发送恢复请求到对话框：AI 将先对比快照与当前文件，再尝试恢复（不是自动回滚）')
             setRevertDone(true)
           } else {
+            if (res && res.code === 'already-reverted') setRevertDone(true)
             setRevertMsg((res && res.error) || '发送失败')
           }
         }).catch(function (e) {
@@ -367,7 +372,7 @@ window.__ModuleLoader__.load({
         React.createElement('div', { className: 'ag-diff-panel' },
           React.createElement('div', { className: 'ag-diff-head' },
             React.createElement('div', { className: 'ag-diff-title' },
-              React.createElement('span', null, '文件改动对比'),
+              React.createElement('span', null, '文件改动对比（当前文件 ↔ 审批前快照）'),
               React.createElement('button', { type: 'button', className: 'ag-notice-close', title: '关闭', 'aria-label': '关闭', onClick: onClose }, '✕'),
             ),
             React.createElement('div', { className: 'ag-diff-path' }, path),
@@ -376,7 +381,7 @@ window.__ModuleLoader__.load({
                   React.createElement('span', { className: 'ag-diff-stats-add' }, '+' + stats.added),
                   ' / ',
                   React.createElement('span', { className: 'ag-diff-stats-del' }, '-' + stats.removed),
-                  ' 行变更 · ' + stats.contextLines + ' 行未变' + (data.afterExists === false ? '（文件当前已不存在）' : ''),
+                  ' 行变更' + (data.afterExists === false ? '（文件当前已不存在）' : '') + ' · 与当前文件比较，可能包含后续改动',
                 )
               : null,
           ),
@@ -421,13 +426,13 @@ window.__ModuleLoader__.load({
           ),
           React.createElement('div', { className: 'ag-diff-foot' },
             revertMsg
-              ? React.createElement('span', { className: revertMsg.indexOf('已发送') === 0 ? 'ag-set-ok' : 'ag-set-err' }, revertMsg)
+              ? React.createElement('span', { className: (revertMsg.indexOf('已发送') === 0 || revertMsg.indexOf('该事件已发送') === 0) ? 'ag-set-ok' : 'ag-set-err' }, revertMsg)
               : null,
             React.createElement('button', {
               type: 'button', className: 'ag-set-btn ag-set-btn-primary',
               onClick: doRevert,
               disabled: reverting || revertDone,
-            }, reverting ? '发送中…' : (revertDone ? '已发送撤销指令' : '撤销此改动')),
+            }, reverting ? '发送中…' : (revertDone ? '已发送恢复请求' : '请求 AI 恢复')),
             React.createElement('button', { type: 'button', className: 'ag-set-btn', onClick: onClose }, '关闭'),
           ),
         ),
@@ -543,13 +548,19 @@ window.__ModuleLoader__.load({
                   if (kind === 'manual-approved') {
                     const lc = ev.learningCount !== undefined ? ev.learningCount : null
                     const th = ev.threshold || 3
-                    tagText = lc !== null ? ('人工通过 · 学习 ' + lc + '/' + th + '（满 ' + th + ' 次自动放行）') : '人工通过'
+                    tagText = lc !== null ? ('人工通过 · 学习 ' + lc + '/' + th + '（满 ' + th + ' 次后精确/同类放行）') : '人工通过'
                     tagCls = 'ag-tag-warn'
                     glyphCls = 'ag-row-glyph-warn'
                     glyph = React.createElement('span', null, '✓')
                   } else if (kind === 'manual-rejected') {
                     // 按拒绝路径精确分类文案（reason 由 host 记录）
                     tagText = rejectLabel(ev)
+                    tagCls = 'ag-tag-err'
+                    glyphCls = 'ag-row-glyph-err'
+                    glyph = React.createElement('span', null, '✕')
+                  } else if (kind === 'manual-closed') {
+                    // 取消/不可用/超时等：请求未获批，也没有被明确拒绝
+                    tagText = '未放行 · ' + (ev.outcome === 'cancelled' ? '已取消' : (ev.outcome || '未完成'))
                     tagCls = 'ag-tag-err'
                     glyphCls = 'ag-row-glyph-err'
                     glyph = React.createElement('span', null, '✕')
@@ -581,7 +592,7 @@ window.__ModuleLoader__.load({
                                 chipProps.onClick = function () { setDiffOpen({ eventId: ev.id, path: f }) }
                               }
                               // 只显示文件名本身（去重后同一文件只有一个 chip）
-                              const fname = String(f).split('/').pop()
+                              const fname = String(f).split(/[\\/]/).pop()
                               return React.createElement('span', chipProps, fname)
                             }),
                           )
@@ -693,11 +704,43 @@ window.__ModuleLoader__.load({
       const learnHistory = snapshot.learning && snapshot.learning.history ? snapshot.learning.history : {}
       const statKeys = Object.keys(learnStats)
       const histKeys = Object.keys(learnHistory)
+      const storage = snapshot.storage || {}
+      const storageProblems = []
+      for (const label of ['config', 'learning']) {
+        const st = storage[label]
+        if (!st) continue
+        if (st.degraded) storageProblems.push((label === 'config' ? '配置' : '学习状态') + '存储异常：' + (st.error || '文件损坏'))
+        else if (st.recoveredFromBackup && st.error) storageProblems.push((label === 'config' ? '配置' : '学习状态') + '：' + st.error)
+      }
+
+      const submitNewRule = function () {
+        const rule = Object.assign({}, newRule)
+        api({ op: 'add', kind: 'allowRules', value: rule }).then(function (res) {
+          if (!res) return
+          if (res.needsConfirm) {
+            if (!window.confirm('这是宽规则：不限定风险类别或操作内容，会跳过 Flash 判定与硬风险类别，除关键词黑名单外将直接自动放行。\n\n确定仍要添加吗？')) return
+            api({ op: 'add', kind: 'allowRules', value: Object.assign({}, rule, { confirmBroad: true }) }).then(function (res2) {
+              if (res2 && res2.ok) setNewRule({ tool: '', mode: '', category: '', contains: '' })
+            })
+            return
+          }
+          if (res.ok) setNewRule({ tool: '', mode: '', category: '', contains: '' })
+        })
+      }
 
       return React.createElement('div', { className: 'ag-set' },
         React.createElement('h3', { className: 'ag-set-title' }, '自动审批'),
         React.createElement('p', { className: 'ag-set-intro' },
           '管理自动审批的放行与阻塞规则：查看当前判定管道、黑/白名单与学习进度，可自行添加规则（如把 edit 加入白名单后自动放行）或终止错误的学习。修改即时生效（热更新）。'),
+        storageProblems.length
+          ? React.createElement('div', { className: 'ag-set-card' },
+              React.createElement('div', { className: 'ag-set-card-title' }, '存储状态'),
+              storageProblems.map(function (msg, i) {
+                return React.createElement('div', { key: 'storage-' + i, className: 'ag-set-err' }, msg)
+              }),
+              React.createElement('p', { className: 'ag-set-card-sub' }, '损坏文件不会被默认值覆盖；修复原文件或恢复 .bak 后重新打开设置页。'),
+            )
+          : null,
 
         // ---- 初始化卡片 ----
         React.createElement('div', { className: 'ag-set-card' },
@@ -785,10 +828,7 @@ window.__ModuleLoader__.load({
             React.createElement('input', { className: 'ag-set-input', style: { width: 130 }, placeholder: 'contains（可选）', value: newRule.contains, onChange: function (e) { setNewRule(Object.assign({}, newRule, { contains: e.target.value })) } }),
             React.createElement('button', {
               type: 'button', className: 'ag-set-btn ag-set-btn-primary', disabled: busy || !(newRule.tool || newRule.mode || newRule.category || newRule.contains),
-              onClick: function () {
-                api({ op: 'add', kind: 'allowRules', value: newRule })
-                setNewRule({ tool: '', mode: '', category: '', contains: '' })
-              },
+              onClick: submitNewRule,
             }, '添加'),
           ),
           (cfg.allowRules || []).length === 0
@@ -800,6 +840,7 @@ window.__ModuleLoader__.load({
                   if (rule.mode) parts.push('mode=' + rule.mode)
                   if (rule.category) parts.push('category=' + rule.category)
                   if (rule.contains) parts.push('contains=' + rule.contains)
+                  if (rule.exactHash) parts.push('exactHash=' + String(rule.exactHash).slice(0, 12) + '…（完整理由精确匹配）')
                   const label = parts.join('  ') || '(任意)'
                   const src = ruleSource(rule)
                   const isPre = preAllow.indexOf(JSON.stringify({ mode: rule.mode, description: rule.description })) >= 0 || (rule.mode === 'workspace-write' && !rule.tool && !rule.category && !rule.contains)
@@ -810,7 +851,8 @@ window.__ModuleLoader__.load({
                     React.createElement('button', {
                       type: 'button', className: 'ag-set-item-del', title: '删除', 'aria-label': '删除规则',
                       onClick: function () {
-                        api({ op: 'remove', kind: 'allowRules', value: { tool: rule.tool, mode: rule.mode, category: rule.category, contains: rule.contains } })
+                        if (isPre && !window.confirm('删除预置白名单规则后，相应的 workspace-write 请求会重新交给 Flash 判定，确定删除？')) return
+                        api({ op: 'remove', kind: 'allowRules', value: { tool: rule.tool, mode: rule.mode, category: rule.category, contains: rule.contains, exactHash: rule.exactHash } })
                       },
                     }, '✕'),
                   )
@@ -835,12 +877,13 @@ window.__ModuleLoader__.load({
                   if (rule.mode) parts.push('mode=' + rule.mode)
                   if (rule.category) parts.push('category=' + rule.category)
                   if (rule.contains) parts.push('contains=' + rule.contains)
+                  if (rule.exactHash) parts.push('exactHash=' + String(rule.exactHash).slice(0, 12) + '…（完整理由精确匹配）')
                   return React.createElement('div', { className: 'ag-set-item', key: idx },
                     React.createElement('span', { className: 'ag-set-item-label' }, parts.join('  ') || '(任意)'),
                     React.createElement('button', {
                       type: 'button', className: 'ag-set-item-del', title: '移除', 'aria-label': '移除规则',
                       onClick: function () {
-                        api({ op: 'remove', kind: 'denyRules', value: { tool: rule.tool, mode: rule.mode, category: rule.category, contains: rule.contains } })
+                        api({ op: 'remove', kind: 'denyRules', value: { tool: rule.tool, mode: rule.mode, category: rule.category, contains: rule.contains, exactHash: rule.exactHash } })
                       },
                     }, '✕'),
                   )
@@ -855,7 +898,7 @@ window.__ModuleLoader__.load({
               React.createElement('span', { className: 'ag-set-stage' }, '⑤ 学习沉淀'),
               '正在学习'),
             React.createElement('p', { className: 'ag-set-card-sub' },
-              '中立操作人工确认制：同一「工具|模式|类别」每确认一次计数 +1，确认满 ' + cfg.riskyThreshold + ' 次后，第 ' + (cfg.riskyThreshold + 1) + ' 次起自动放行并沉淀规则。若学习有误可终止（删除计数与样本）。')),
+              '中立操作人工确认制：同一「工具|模式|类别」每确认一次计数 +1，满 ' + cfg.riskyThreshold + ' 次后，只有理由完全一致或 Flash 判为同类才自动放行并沉淀精确规则；否则仍转人工。若学习有误可终止（删除计数与样本）。')),
           statKeys.length === 0
             ? React.createElement('div', { className: 'ag-set-empty' }, '暂无正在学习的内容')
             : React.createElement('div', { className: 'ag-set-learn' },
@@ -886,7 +929,7 @@ window.__ModuleLoader__.load({
               React.createElement('span', { className: 'ag-set-stage' }, '④ Flash 判定'),
               '阈值与超时'),
             React.createElement('p', { className: 'ag-set-card-sub' },
-              '管道第四步：确认阈值 N（学习满 N 次后第 N+1 次自动放行）与 Flash 判断超时（超时自动重试 1 次，仍失败转人工）。')),
+              '确认阈值 N 与 Flash 判断超时：同一类操作确认满 N 次后，理由完全一致或 Flash 判同类才自动放行；超时自动重试 1 次，仍失败转人工。')),
           React.createElement('div', { className: 'ag-set-row' },
             React.createElement('span', { className: 'ag-set-item-meta' }, '确认阈值 N：'),
             React.createElement('input', {
@@ -897,7 +940,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'ag-set-btn', disabled: busy,
               onClick: function () { api({ op: 'set', kind: 'riskyThreshold', value: Number(threshold) }) },
             }, '保存'),
-            React.createElement('span', { className: 'ag-set-item-meta' }, '满 ' + Number(threshold) + ' 次后第 ' + (Number(threshold) + 1) + ' 次起自动'),
+            React.createElement('span', { className: 'ag-set-item-meta' }, '满 ' + Number(threshold) + ' 次后精确/同类才放行'),
           ),
           React.createElement('div', { className: 'ag-set-row' },
             React.createElement('span', { className: 'ag-set-item-meta' }, 'Flash 判断超时(ms)：'),
@@ -928,11 +971,11 @@ window.__ModuleLoader__.load({
         let styleEl = null
         try {
           styleEl = document.createElement('style')
-          styleEl.setAttribute('data-plugin-css', 'dsh-approval-gate')
+          styleEl.setAttribute('data-plugin-css', 'dsh-approval-gate-fork')
           styleEl.textContent = CSS
           document.head.appendChild(styleEl)
         } catch (e) {
-          console.error('[dsh-approval-gate] 注入样式失败：' + String((e && e.message) || e))
+          console.error('[dsh-approval-gate-fork] 注入样式失败：' + String((e && e.message) || e))
         }
         ctx.effect(() => {
           return () => {
@@ -945,7 +988,7 @@ window.__ModuleLoader__.load({
         // ✅ 自动放行提示条：输入框上方独立行（order=30，排在 todo/goal/queue 之下，天然不重叠）
         slots.inject('conversation.input.dock', function () {
           return slots.register(
-            { name: 'conversation.input.dock', id: 'dsh-approval-gate.notice', order: 30, label: '自动放行提示' },
+            { name: 'conversation.input.dock', id: 'dsh-approval-gate-fork.notice', order: 30, label: '自动放行提示' },
             function (props) { return React.createElement(NoticeStrip, { slotsProps: props }) },
           )
         })
@@ -955,7 +998,7 @@ window.__ModuleLoader__.load({
           return slots.register(
             {
               name: 'conversation.view',
-              id: 'dsh-approval-gate.history',
+              id: 'dsh-approval-gate-fork.history',
               order: 20,
               label: '审批',
               inject: (sessionId) => ({ sessionId }),
@@ -967,7 +1010,7 @@ window.__ModuleLoader__.load({
         // 设置页：自动审批规则管理（settings.section）
         slots.inject('settings.section', function () {
           return slots.register(
-            { name: 'settings.section', id: 'dsh-approval-gate.settings', order: 60, label: '自动审批' },
+            { name: 'settings.section', id: 'dsh-approval-gate-fork.settings', order: 60, label: '自动审批' },
             function (props) { return React.createElement(RulesSettings, { slotsProps: props }) },
           )
         })

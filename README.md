@@ -18,8 +18,22 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 
 - 危险关键词直接转人工；普通 `workspace-write` 白名单规则直接自动放行，不调用模型。
 - 其他越界请求调用当前全局默认模型判定：`SAFE` 自动放行，硬风险类别转人工，模型超时或异常时 fail-safe 转人工。
-- 自动放行提示、审批历史视图、diff 与撤销、规则设置页。
-- 用户数据仍位于 `~/.dsh/auto-approve/`：`allowlist.json`、`learning.json`、`audit.log`、`events.jsonl` 与 `snapshots/`。
+- 自动放行提示、审批历史视图、diff 对比、**请求 AI 恢复**（向对话发送恢复指令，由 AI 先对比快照与当前文件后再处理；不是确定性自动回滚）、规则设置页。
+- 用户数据仍位于 `~/.dsh/auto-approve/`：`allowlist.json`、`learning.json`、`reverts.json`、`audit.log`、`events.jsonl` 与 `snapshots/`；配置写入采用原子替换并保留同名 `.bak` 上次版本。
+
+> 安全边界：Flash 判定只看到工具名、目标沙箱模式和 Agent 自己写的操作理由（justification），看不到真实命令参数或 diff。硬风险类别依赖模型对理由的正确分类，不构成对恶意命令或提示注入的确定性隔离；关键词黑名单和人工手动编写的白名单规则均由你自行维护。
+
+## 0.5.0-fork.2 加固
+
+- **判定严格解析**：只读取最终答案文本（忽略 `reasoning-delta`），整段必须严格为 `SAFE`、`RISKY:<类别>`、`SAME` 或 `DIFFERENT`。`UNSAFE`、`NOT SAFE`、`NOT SAME`、无法确定等表述不再被当成放行；`finish=length`（截断）视为失败，重试一次后仍失败即转人工。
+- **配置与学习数据可靠性**：JSON 先写临时文件再原子 rename，覆盖前保存 `.bak`。主文件损坏时优先从 `.bak` 恢复；无可用备份时保留原文件与 `.corrupt-<时间>` 副本并进入只读保护，绝不用默认值覆盖。保存失败会回滚内存修改并在设置页显示存储状态。
+- **学习规则改为精确哈希**：人工确认后的自动沉淀规则使用 `exactHash`（规范化整段理由的 SHA-256）精确匹配，不再把理由里的项目名/文件名当子串放行。旧的自动沉淀 `contains` 子串规则会被忽略；用户手写的 `contains` 规则不受影响。
+- **Windows 与中文路径**：文件识别支持盘符与反斜杠、中文文件名、引号包裹的带空格路径、dotfile 以及更多源码/脚本扩展名；diff 路径匹配兼容 Windows 分隔符。快照仍只覆盖能从理由中识别出的文本文件（单文件 ≤256KB、每事件最多 5 个）。
+- **审批流程**：人工等待新增 `manual-closed` 终态（覆盖取消、不可用、下游异常），提示条不再永久停在等待；下游 `next()` 最多调用一次；请求中止后不再自动放行。
+- **恢复请求幂等**：`/api/auto-approve/revert` 只接受当前会话的自动放行事件，发送前同步占位并有持久化记录，重复/并发请求返回 `409` 不再重复投递。写接口增加同源校验，并拒绝来自其他站点的浏览器请求。
+- **白名单护栏**：未限定风险类别、理由子串或精确哈希的宽规则（如只填 `mode=danger-full-access`）必须带 `confirmBroad: true` 二次确认；设置页删除预置白名单前也会确认。
+- **轮询与缓存**：事件查询使用内存索引缓存（文件变化才重读），支持 `limit`（默认 500、上限 2000）与 `truncated/total` 元数据；快照会话过滤使用索引缓存；`readBody` 按字节限流并一次性 UTF-8 解码；审计日志中的换行会被转义。
+- **命名清理**：Client 样式标记、slot id、日志前缀统一为 `dsh-approval-gate-fork`。
 
 ## 安装
 
@@ -28,10 +42,10 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 本包尚未发布到 npm。安装固定版本标签：
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.1
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.2
 ```
 
-把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.1` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。
+把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.2` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
 
 若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
 
@@ -73,7 +87,7 @@ dsh plugin --profile desktop add "<克隆仓库的绝对路径>"
 npm test
 ```
 
-测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。
+测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含三组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）。
 
 ## License
 

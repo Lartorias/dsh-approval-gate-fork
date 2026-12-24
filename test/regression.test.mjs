@@ -18,7 +18,7 @@ writeFileSync(join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml'), '[]\n', 'ut
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 assert.equal(manifest.name, 'dsh-approval-gate-fork')
-assert.equal(manifest.version, '0.5.0-fork.1')
+assert.equal(manifest.version, '0.5.0-fork.2')
 assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
 assert.match(patch, /id:\s*dsh-approval-gate-fork/)
@@ -129,7 +129,8 @@ nextCalls = 0
 out = await approvalHandler(req('write_file', 'danger-full-access', 'write outside workspace'), next)
 assert.equal(out, 'unavailable')
 assert.equal(nextCalls, 1)
-assert.equal(events().at(-1).kind, 'manual-pending')
+assert.equal(events().at(-1).kind, 'manual-closed')
+assert.equal(events().at(-1).outcome, 'unavailable')
 assert.equal(events().at(-1).path, 'flash-failed')
 assert.match(audit(), /FAILED\s+write_file/)
 

@@ -2,7 +2,7 @@
  * dsh-approval-gate-fork — 自动审批（多级判定）持久插件 v3（个人维护分支）
  *
  * 挂在审批瀑布（approval/request）最前：当会话权限预设为 auto-approve 时，
- * 按「DENY → 白名单 → denyRules → flash（SAFE/硬类别/中立计数）→ 裁决学习」管道判定越界请求。
+ * 按「DENY → 白名单 → flash（SAFE/硬类别/中立计数）→ denyRules → 裁决学习」管道判定越界请求。
  *
  * 设计目标：最小人工介入。人工只出现在两类场景：
  *   1. 必须人工确认：DENY 危险词、硬风险类别（deletion/credential/remote/system/bulk）
@@ -30,9 +30,10 @@
  *   $DSH_HOME/auto-approve/learning.json   学习状态（跨会话持久化）
  *   $DSH_HOME/auto-approve/audit.log       审计（追加式）
  */
-import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, readdirSync, statSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, appendFileSync, mkdirSync, readdirSync, statSync, rmSync, renameSync, copyFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 
 const NAME = 'dsh-approval-gate-fork'
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
@@ -42,9 +43,15 @@ const LEARNING_PATH = join(DATA_DIR, 'learning.json')
 const AUDIT_PATH = join(DATA_DIR, 'audit.log')
 const EVENTS_PATH = join(DATA_DIR, 'events.jsonl')
 const SNAPSHOTS_DIR = join(DATA_DIR, 'snapshots')
+const REVERTS_PATH = join(DATA_DIR, 'reverts.json')
 const PROFILE_PATCH_PATH = process.env.DSH_PROFILE_DIR
   ? join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml')
   : join(DSH_HOME, 'profiles', process.env.DSH_PROFILE || 'web', 'cordis.patch.yml')
+
+const MIN_JUDGE_TIMEOUT_MS = 1000
+const MAX_JUDGE_TIMEOUT_MS = 2147483647
+const DEFAULT_EVENT_PAGE = 500
+const MAX_EVENT_PAGE = 2000
 
 // 快照限制：单文件 ≤256KB、每事件 ≤5 个文件
 const SNAPSHOT_MAX_BYTES = 256 * 1024
@@ -61,6 +68,8 @@ function isSnapshotText(buf) {
 /** 读取文件快照（文本，限制大小）；失败返回 null */
 function readSnapshotFile(absPath) {
   try {
+    const st = statSync(absPath)
+    if (!st.isFile() || st.size > SNAPSHOT_MAX_BYTES) return null
     const buf = readFileSync(absPath)
     if (!isSnapshotText(buf)) return null
     return buf.toString('utf8')
@@ -78,13 +87,24 @@ function rmSyncSafe(absPath) {
   rmSync(absPath, { force: true })
 }
 
+/** 快照文件 → 会话索引缓存，避免前端轮询每次都解析全部快照 JSON */
+const snapshotSessionIndex = new Map()
+function snapshotSessionIdOf(absPath) {
+  if (snapshotSessionIndex.has(absPath)) return snapshotSessionIndex.get(absPath)
+  let sid = ''
+  try {
+    const data = JSON.parse(readFileSync(absPath, 'utf8'))
+    sid = String(data.sessionId || '')
+  } catch { /* 损坏或不可读：按无主快照处理 */ }
+  snapshotSessionIndex.set(absPath, sid)
+  return sid
+}
+
 /** 判断某个快照文件是否属于指定会话（读 JSON 的 sessionId 字段；无 sessionId 的旧快照视为不匹配，仅全量操作命中） */
 function snapshotMatchesSession(absPath, sessionId) {
   if (!sessionId) return true
-  try {
-    const data = JSON.parse(readFileSync(absPath, 'utf8'))
-    return String(data.sessionId || '') === String(sessionId)
-  } catch { return false }
+  const sid = snapshotSessionIdOf(absPath)
+  return Boolean(sid) && sid === String(sessionId)
 }
 
 /** 解析文件路径为绝对路径（~ → home，/ → 原样，相对 → 依次尝试会话 cwd / 进程 cwd / home，取存在的） */
@@ -125,7 +145,9 @@ function saveEventSnapshots(eventId, files, baseDir, sessionId) {
   try {
     ensureDataDir()
     mkdirSync(SNAPSHOTS_DIR, { recursive: true })
-    writeFileSync(join(SNAPSHOTS_DIR, String(eventId) + '.json'), JSON.stringify({ eventId, sessionId: String(sessionId || ''), cwd: cwdUsed, snapshots }, null, 2), 'utf8')
+    const snapPath = join(SNAPSHOTS_DIR, String(eventId) + '.json')
+    writeFileSync(snapPath, JSON.stringify({ eventId, sessionId: String(sessionId || ''), cwd: cwdUsed, snapshots }, null, 2), 'utf8')
+    snapshotSessionIndex.set(snapPath, String(sessionId || ''))
   } catch (error) {
     console.error(`[${NAME}] 保存快照失败`, error)
   }
@@ -257,24 +279,129 @@ try {
   }
 } catch { /* 文件不存在：从 0 开始 */ }
 
-/** 从 justification 提取涉及的文件/路径（供审查界面展示） */
-function extractFiles(text) {
-  const s = String(text || '')
-  const found = []
-  const seen = new Set()
-  const add = (v) => {
-    const seg = v.replace(/[，。；、,.;:：\s]+$/g, '').trim()
-    if (seg.length < 3 || seg.length > 120) return
-    // 按文件名（basename）去重：同一文件的绝对/相对/裸名只保留最先出现的完整形式（快照解析用）
-    const base = String(seg).split('/').pop()
-    if (!base || base.length < 2) return
-    if (seen.has(base)) return
-    seen.add(base)
-    found.push(seg)
+/** 审批事件的内存索引缓存：文件未变化时查询只 stat，不重复全量读取与解析 */
+const eventCache = { key: '', events: [] }
+function loadEventsCached() {
+  let st
+  try { st = statSync(EVENTS_PATH) } catch {
+    eventCache.key = 'missing'
+    eventCache.events = []
+    return eventCache.events
   }
-  for (const m of s.matchAll(/(?:~\/|\/|\.\/)?[\w@.-]+\/[\w@.\/-]+/g)) add(m[0])
-  for (const m of s.matchAll(/[\w@.-]+\.(?:md|js|json|ya?ml|env|txt|py|ts|css|html|log|mjs|cjs)/gi)) add(m[0])
-  return found.slice(0, 8)
+  const key = st.size + ':' + st.mtimeMs
+  if (eventCache.key === key) return eventCache.events
+  const events = []
+  try {
+    const text = readFileSync(EVENTS_PATH, 'utf8')
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      try { events.push(JSON.parse(line)) } catch { /* 跳过坏行 */ }
+    }
+  } catch { /* 读取失败按空处理 */ }
+  eventCache.key = key
+  eventCache.events = events
+  return events
+}
+function invalidateEventCache() { eventCache.key = '' }
+function findApprovalEvent(id) {
+  return loadEventsCached().find((ev) => ev && ev.id === id) || null
+}
+
+// ---- 文件/路径提取（审查界面展示 + 快照定位） ----
+// 支持 Windows 盘符/反斜杠、中文与带空格（引号包裹）的路径，以及常见源码/配置扩展名。
+const FILE_EXT_RE = /\.(?:md|mdx|markdown|js|mjs|cjs|jsx|ts|mts|cts|tsx|json|jsonc|json5|ya?ml|toml|ini|cfg|conf|env|properties|txt|rst|py|pyi|rb|go|rs|java|kt|kts|scala|c|cc|cpp|cxx|h|hpp|cs|php|swift|sh|bash|zsh|fish|ps1|psm1|psd1|bat|cmd|reg|vbs|css|scss|sass|less|styl|html?|xml|xsl|svg|vue|svelte|astro|sql|graphql|gql|proto|prisma|lock|log|csv|tsv)$/i
+const SPECIAL_FILE_NAMES = new Set([
+  'dockerfile', 'makefile', 'gemfile', 'rakefile', 'procfile', 'license', 'readme', 'changelog',
+  '.gitignore', '.dockerignore', '.editorconfig', '.npmrc', '.nvmrc', '.prettierrc', '.eslintrc',
+  '.babelrc', '.env', '.env.local', '.env.example', '.gitattributes', '.gitmodules',
+])
+function trimPathCandidate(raw) {
+  return String(raw || '')
+    .replace(/^[\s("'`\[{<（【《]+/u, '')
+    .replace(/[\s)"'`\]}>.,;:!?，。；、：！？）】》]+$/u, '')
+}
+function looksLikeFilePath(seg) {
+  if (!seg || seg.length < 2 || seg.length > 400) return false
+  if (/[\x00-\x1f]/.test(seg)) return false
+  if (/^(?:https?|ftp):/i.test(seg)) return false
+  const base = String(seg).split(/[\\/]/).pop() || ''
+  const lower = base.toLowerCase()
+  if (SPECIAL_FILE_NAMES.has(lower)) return true
+  if (/^\.[A-Za-z][\w.-]{0,40}$/.test(base)) return true
+  return FILE_EXT_RE.test(base)
+}
+/** 返回文本中出现的本地文件候选（按首次出现顺序，同名文件优先保留更完整的路径） */
+function extractPathCandidates(text) {
+  let s = String(text || '')
+  if (!s) return []
+  // URL 不是本地文件路径，先剔除（file:// 保留为盘符/绝对路径）
+  s = s.replace(/\b(?:https?|ftp):\/\/[^\s"'`<>]+/gi, ' ')
+  s = s.replace(/\bfile:\/\/\/?(?=[A-Za-z]:[\\/]|\/)/gi, '')
+  const picked = new Map()
+  const add = (raw, index) => {
+    const seg = trimPathCandidate(raw)
+    if (!looksLikeFilePath(seg)) return
+    const base = (seg.split(/[\\/]/).pop() || '').toLowerCase()
+    if (!base || base.length < 2) return
+    const prev = picked.get(base)
+    if (!prev || seg.length > prev.seg.length) picked.set(base, { seg, index })
+  }
+  for (const re of [
+    /["'`]([^"'`\r\n]{2,400})["'`]/g, // 引号包裹的完整路径（可含空格）
+    /[A-Za-z]:[\\/][^\s"'`<>|*?，。；、,;:()\[\]{}（）【】《》]+/g, // Windows 绝对路径
+    /[^\s"'`<>|*?，。；、,;:()\[\]{}（）【】《》]+[\\/][^\s"'`<>|*?，。；、,;:()\[\]{}（）【】《》]+/g, // 相对/绝对路径
+  ]) {
+    for (const m of s.matchAll(re)) add(m[1] !== undefined ? m[1] : m[0], m.index)
+  }
+  for (const m of s.matchAll(/[^\s"'`<>|*?，。；、,;:()\[\]{}（）【】《》]+/g)) add(m[0], m.index) // 裸文件名
+  return [...picked.values()].sort((a, b) => a.index - b.index).map((x) => x.seg)
+}
+
+/** 从 justification 提取涉及的文件/路径（供审查界面展示与快照定位） */
+function extractFiles(text) {
+  return extractPathCandidates(text).slice(0, 8)
+}
+
+/** 操作身份规范化：仅去首尾空白、统一换行；不做模糊化，否则会扩大自动放行范围 */
+function normalizeOperationText(text) {
+  return String(text == null ? '' : text).replace(/\r\n?/g, '\n').trim()
+}
+/** 操作指纹：规范化后整段理由的 SHA-256；空理由返回 null（不参与匹配/沉淀） */
+function extractOperationFingerprint(text) {
+  const norm = normalizeOperationText(text)
+  if (!norm) return null
+  return createHash('sha256').update(norm, 'utf8').digest('hex')
+}
+
+/** 去掉整段代码围栏与首尾 Markdown 强调符号；不修改正文里的否定词或推理文本 */
+function normalizeVerdictText(text) {
+  let s = String(text == null ? '' : text).trim()
+  const fence = s.match(/^```[A-Za-z0-9_-]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/)
+  if (fence) s = fence[1].trim()
+  return s.replace(/^[\s*`"']+/, '').replace(/[\s*`"']+$/, '')
+}
+
+/**
+ * 严格解析风险判定：整段输出只能是 SAFE 或 RISKY:<category>。
+ * 不接受在句子/思考中“包含 SAFE”，因此 UNSAFE、NOT SAFE、无法确定是否 SAFE 等一律解析失败（由上层重试后转人工）。
+ */
+export function parseJudgeVerdict(text) {
+  const s = normalizeVerdictText(text).replace(/[.。]\s*$/, '')
+  if (/^SAFE$/i.test(s)) return { verdict: 'safe' }
+  const m = s.match(/^RISKY\s*[:：]\s*([A-Za-z_]+)$/i)
+  if (m) return { verdict: 'risky', category: m[1].toLowerCase() }
+  throw new Error('flash 输出不符合协议: ' + JSON.stringify(String(text == null ? '' : text).slice(0, 120)))
+}
+
+/**
+ * 严格解析同类判断：整段输出只能是 SAME 或 DIFFERENT。
+ * 不接受 “NOT SAME” 等否定句；解析失败按验证失败处理（最终转人工）。
+ */
+export function parseSimilarityVerdict(text) {
+  const s = normalizeVerdictText(text).replace(/[.。]\s*$/, '')
+  if (/^DIFFERENT$/i.test(s)) return { verdict: 'different' }
+  if (/^SAME$/i.test(s)) return { verdict: 'same' }
+  throw new Error('同类验证输出不符合协议: ' + JSON.stringify(String(text == null ? '' : text).slice(0, 120)))
 }
 
 /**
@@ -301,11 +428,13 @@ function recordApprovalEvent(sessionId, toolName, mode, reason, justification, v
   if (o.learningCount !== undefined) ev.learningCount = o.learningCount
   if (o.threshold !== undefined) ev.threshold = o.threshold
   if (o.category) ev.category = o.category
+  if (o.outcome !== undefined) ev.outcome = String(o.outcome)
   // path：判定路径标识（hard-category / unknown-category / deny-rule / deny / flash-failed / neutral-reject / neutral-confirm）
   if (o.path) ev.path = o.path
   try {
     ensureDataDir()
     appendFileSync(EVENTS_PATH, JSON.stringify(ev) + '\n', 'utf8')
+    invalidateEventCache()
     // 自动放行且涉及文件 → 保存改动前快照（审批发生在写入前，此刻文件仍是旧内容）
     if (ev.kind === 'auto' && ev.files && ev.files.length > 0) {
       saveEventSnapshots(ev.id, ev.files, (o && o.baseDir) || null, sessionId)
@@ -344,16 +473,46 @@ const DEFAULT_HARD_CATEGORIES = ['deletion', 'credential', 'remote', 'system', '
 /** 读取请求体 JSON（参考 dsh-vision-paste 的 POST 处理） */
 function readBody(req, limit = 1024 * 1024) {
   return new Promise((resolve, reject) => {
-    let body = ''
+    const chunks = []
+    let bytes = 0
+    let settled = false
+    const fail = (err) => { if (settled) return; settled = true; reject(err) }
     req.on('data', (chunk) => {
-      body += chunk
-      if (body.length > limit) { req.destroy(new Error('payload too large')); reject(new Error('payload too large')) }
+      if (settled) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
+      bytes += buf.length
+      if (bytes > limit) {
+        const err = Object.assign(new Error('payload too large'), { statusCode: 413 })
+        fail(err)
+        return
+      }
+      chunks.push(buf)
     })
-    req.on('error', (err) => reject(err))
+    req.on('error', (err) => fail(err))
+    req.on('aborted', () => fail(new Error('request aborted')))
     req.on('end', () => {
-      try { resolve(body ? JSON.parse(body) : {}) } catch (e) { reject(e) }
+      if (settled) return
+      settled = true
+      try {
+        const body = Buffer.concat(chunks).toString('utf8')
+        resolve(body ? JSON.parse(body) : {})
+      } catch (e) { reject(e) }
     })
   })
+}
+
+/** 写操作的同源校验（平台认证之外再加一层浏览器 CSRF 防护；非浏览器客户端没有 Origin 时放行） */
+function isTrustedMutationRequest(req) {
+  const headers = (req && req.headers) || {}
+  const origin = headers.origin
+  if (origin) {
+    let originHost = ''
+    try { originHost = new URL(String(origin)).host } catch { return false }
+    if (!headers.host || originHost !== String(headers.host)) return false
+  }
+  const site = headers['sec-fetch-site']
+  if (site && site !== 'same-origin' && site !== 'none') return false
+  return true
 }
 
 /** 配置快照（供设置页展示；区分预置默认值与当前值） */
@@ -379,7 +538,11 @@ function getRulesSnapshot() {
       allowRules: DEFAULT_ALLOW_RULES,
       hardCategories: DEFAULT_HARD_CATEGORIES
     },
-    setup: getSetupState()
+    setup: getSetupState(),
+    storage: {
+      config: { degraded: configStore.degraded, error: configStore.error, recoveredFromBackup: configStore.recoveredFromBackup },
+      learning: { degraded: learningStore.degraded, error: learningStore.error, recoveredFromBackup: learningStore.recoveredFromBackup }
+    }
   }
 }
 
@@ -439,17 +602,62 @@ function ensureAutoApprovePreset() {
   }
 }
 
-/** 规则修改：op=add|remove|set，kind=allowRules|denyRules|denyKeywords|hardCategories|riskyThreshold|judgeTimeoutMs */
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+}
+function sameRule(a, b) {
+  const x = a || {}
+  const y = b || {}
+  return x.tool === y.tool && x.mode === y.mode && x.category === y.category && x.contains === y.contains && x.exactHash === y.exactHash
+}
+function cleanRuleInput(value) {
+  if (!isPlainObject(value)) return { error: '规则必须是对象' }
+  const rule = {}
+  for (const key of ['tool', 'mode', 'category', 'contains', 'exactHash']) {
+    if (value[key] === undefined || value[key] === null) continue
+    if (typeof value[key] !== 'string') return { error: `${key} 必须是字符串` }
+    const s = value[key].trim()
+    if (!s) continue
+    if (key === 'exactHash') {
+      if (!/^[a-f0-9]{64}$/i.test(s)) return { error: 'exactHash 必须是 SHA-256 十六进制字符串' }
+      rule.exactHash = s.toLowerCase()
+    } else {
+      if (s.length > (key === 'contains' ? 500 : 200)) return { error: `${key} 过长` }
+      rule[key] = s
+    }
+  }
+  const description = value.description === undefined ? '' : String(value.description)
+  if (description.length > 300) return { error: 'description 过长' }
+  if (description) rule.description = description
+  return { rule }
+}
+
+/** 规则修改：op=add|remove|set，kind=allowRules|denyRules|denyKeywords|hardCategories|riskyThreshold|judgeTimeoutMs|learning */
 function applyRuleOp(op, kind, value) {
   reloadConfig()
+  const savedConfig = JSON.stringify(config)
+  const savedLearning = JSON.stringify(learning)
+  const restore = () => {
+    config = JSON.parse(savedConfig)
+    learning = JSON.parse(savedLearning)
+  }
+  const persist = (path, data, what) => {
+    if (saveJson(path, data)) return null
+    restore()
+    const err = path === ALLOWLIST_PATH ? configStore.error : (path === LEARNING_PATH ? learningStore.error : '')
+    return { ok: false, error: `${what}：写入失败，已恢复内存中的原配置${err ? '（' + err + '）' : ''}` }
+  }
 
   // 数值类配置（阈值/超时）
   if (kind === 'riskyThreshold' || kind === 'judgeTimeoutMs') {
     if (op !== 'set') return { ok: false, error: `${kind} 使用 set 操作` }
     const n = Number(value)
-    if (!Number.isFinite(n) || n <= 0) return { ok: false, error: '无效数值' }
+    if (!Number.isFinite(n)) return { ok: false, error: '无效数值' }
+    if (kind === 'riskyThreshold' && (!Number.isInteger(n) || n < 1 || n > 1000)) return { ok: false, error: 'riskyThreshold 必须是 1–1000 的整数' }
+    if (kind === 'judgeTimeoutMs' && (!Number.isInteger(n) || n < MIN_JUDGE_TIMEOUT_MS || n > MAX_JUDGE_TIMEOUT_MS)) return { ok: false, error: `judgeTimeoutMs 必须是 ${MIN_JUDGE_TIMEOUT_MS}–${MAX_JUDGE_TIMEOUT_MS} 的整数` }
     config[kind] = n
-    saveJson(ALLOWLIST_PATH, config)
+    const failed = persist(ALLOWLIST_PATH, config, '保存配置失败')
+    if (failed) return failed
     audit(`CONFIG  ${kind} → ${n}`)
     return { ok: true, set: true, value: n }
   }
@@ -464,7 +672,8 @@ function applyRuleOp(op, kind, value) {
       if (learning.stats[key] !== undefined || learning.history[key] !== undefined) {
         delete learning.stats[key]
         delete learning.history[key]
-        saveJson(LEARNING_PATH, learning)
+        const failed = persist(LEARNING_PATH, learning, '保存学习状态失败')
+        if (failed) return failed
         audit(`LEARN   ${key} 用户终止学习`)
         return { ok: true, removed: true }
       }
@@ -477,22 +686,32 @@ function applyRuleOp(op, kind, value) {
     if (kind === 'denyKeywords' || kind === 'hardCategories') {
       const str = String(value || '').trim()
       if (!str) return { ok: false, error: '值不能为空' }
+      if (str.length > 200) return { ok: false, error: '值过长' }
       if (!list.includes(str)) {
         list.push(str)
-        audit(`CONFIG  ${kind} + ${str}`)
       }
     } else {
-      if (!value || typeof value !== 'object') return { ok: false, error: '规则必须是对象' }
-      const hasAny = value.tool || value.mode || value.category || value.contains
-      if (!hasAny) return { ok: false, error: '规则至少需要 tool/mode/category/contains 之一' }
-      const dup = list.some((r) => r && r.tool === value.tool && r.mode === value.mode && r.category === value.category && r.contains === value.contains)
+      const cleaned = cleanRuleInput(value)
+      if (cleaned.error) return { ok: false, error: cleaned.error }
+      const rule = cleaned.rule
+      const hasAny = rule.tool || rule.mode || rule.category || rule.contains || rule.exactHash
+      if (!hasAny) return { ok: false, error: '规则至少需要 tool/mode/category/contains/exactHash 之一' }
+      if (kind === 'allowRules') {
+        const contentBounded = Boolean(rule.category || rule.contains || rule.exactHash)
+        if (!contentBounded && value.confirmBroad !== true) {
+          return { ok: false, needsConfirm: true, error: '宽规则：按工具/模式放行，不限定风险类别或操作内容，会跳过 Flash 与硬风险类别；请确认后重试' }
+        }
+      }
+      if (rule.exactHash && !rule.tool) return { ok: false, error: 'exactHash 规则必须同时指定 tool' }
+      const dup = list.some((r) => sameRule(r, rule))
       if (!dup) {
-        if (!value.description) value.description = '用户自定义'
-        list.push(value)
-        audit(`CONFIG  ${kind} + ${JSON.stringify(value)}`)
+        if (!rule.description) rule.description = '用户自定义'
+        list.push(rule)
       }
     }
-    saveJson(ALLOWLIST_PATH, config)
+    const failed = persist(ALLOWLIST_PATH, config, '保存配置失败')
+    if (failed) return failed
+    audit(`CONFIG  ${kind} + ${JSON.stringify(value)}`)
     return { ok: true, added: true }
   }
 
@@ -501,17 +720,17 @@ function applyRuleOp(op, kind, value) {
     if (kind === 'denyKeywords' || kind === 'hardCategories') {
       const str = String(value || '').trim()
       for (let i = list.length - 1; i >= 0; i--) if (String(list[i]) === str) list.splice(i, 1)
-      if (list.length !== before) audit(`CONFIG  ${kind} - ${str}`)
     } else {
       const v = value || {}
       for (let i = list.length - 1; i >= 0; i--) {
         const r = list[i] || {}
-        if (r.tool === v.tool && r.mode === v.mode && r.category === v.category && r.contains === v.contains) list.splice(i, 1)
+        if (sameRule(r, v)) list.splice(i, 1)
       }
-      if (list.length !== before) audit(`CONFIG  ${kind} - ${JSON.stringify(v)}`)
     }
     if (list.length === before) return { ok: false, error: '未找到匹配的规则' }
-    saveJson(ALLOWLIST_PATH, config)
+    const failed = persist(ALLOWLIST_PATH, config, '保存配置失败')
+    if (failed) return failed
+    audit(`CONFIG  ${kind} - ${JSON.stringify(value)}`)
     return { ok: true, removed: true }
   }
 
@@ -560,90 +779,229 @@ function ensureDataDir() {
   try { mkdirSync(DATA_DIR, { recursive: true }) } catch { /* 目录创建失败不影响主流程 */ }
 }
 
-function loadJson(path, fallback) {
+/** 读取并校验 JSON 文件，区分“不存在 / 合法 / 已损坏”，不再把损坏静默降级为默认值 */
+function readJsonCandidate(path, validator) {
+  if (!existsSync(path)) return { status: 'missing' }
+  let text
+  try { text = readFileSync(path, 'utf8') } catch (e) { return { status: 'invalid', error: `读取失败：${(e && e.message) || e}` } }
+  let data
+  try { data = JSON.parse(text.replace(/^\uFEFF/, '')) } catch (e) { return { status: 'invalid', error: `JSON 解析失败：${(e && e.message) || e}` } }
+  if (validator) {
+    const verdict = validator(data)
+    if (verdict !== true) return { status: 'invalid', error: verdict || '结构校验失败' }
+  }
+  return { status: 'ok', data }
+}
+
+const configStore = { degraded: false, error: '', recoveredFromBackup: false }
+const learningStore = { degraded: false, error: '', recoveredFromBackup: false }
+const revertStore = { degraded: false, error: '', recoveredFromBackup: false }
+
+/**
+ * 原子写入 JSON：临时文件 → 校验原文件并可备份 → rename 覆盖。
+ * 任何一步失败都返回 false 且不改动原文件；损坏状态（degraded）下拒绝用内存默认值覆盖磁盘。
+ */
+function saveJson(path, data, options = {}) {
+  const store = path === ALLOWLIST_PATH ? configStore : (path === LEARNING_PATH ? learningStore : (path === REVERTS_PATH ? revertStore : null))
+  if (store && store.degraded && !options.force) {
+    console.error(`[${NAME}] 拒绝写入 ${path}：当前文件损坏，已保留原文件等待修复`)
+    return false
+  }
+  ensureDataDir()
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   try {
-    if (!existsSync(path)) return fallback
-    return JSON.parse(readFileSync(path, 'utf8'))
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' })
+    if (!options.skipBackup && existsSync(path)) {
+      copyFileSync(path, path + '.bak')
+    }
+    renameSync(tmp, path)
+    return true
   } catch (error) {
-    console.error(`[${NAME}] 读取 ${path} 失败，用默认值`, error)
-    return fallback
+    console.error(`[${NAME}] 写入 ${path} 失败，原文件保持不变`, error)
+    try { rmSync(tmp, { force: true }) } catch { /* 清理临时文件失败不影响结果 */ }
+    return false
   }
 }
 
-function saveJson(path, data) {
+function quarantineCorruptFile(path) {
   try {
-    ensureDataDir()
-    writeFileSync(path, JSON.stringify(data, null, 2) + '\n', 'utf8')
-  } catch (error) {
-    console.error(`[${NAME}] 写入 ${path} 失败`, error)
-  }
+    const copy = `${path}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
+    copyFileSync(path, copy)
+    return copy
+  } catch { return '' }
 }
 
 function audit(line) {
   try {
     ensureDataDir()
-    appendFileSync(AUDIT_PATH, `[${new Date().toISOString()}] ${line}\n`, 'utf8')
+    const safeLine = String(line == null ? '' : line).replace(/\r?\n|\r/g, '\\n')
+    appendFileSync(AUDIT_PATH, `[${new Date().toISOString()}] ${safeLine}\n`, 'utf8')
   } catch { /* 审计失败不影响主流程 */ }
 }
 
-// 首次加载时初始化配置文件；旧版（v1）自动补齐 v3 字段
-function normalizeConfig(raw) {
-  const cfg = raw && typeof raw === 'object' ? raw : {}
-  cfg.denyKeywords = cfg.denyKeywords || DEFAULT_DENY_KEYWORDS
-  cfg.allowRules = cfg.allowRules || DEFAULT_ALLOW_RULES
-  cfg.denyRules = cfg.denyRules || []
-  cfg.hardCategories = cfg.hardCategories || DEFAULT_HARD_CATEGORIES
-  cfg.riskyThreshold = cfg.riskyThreshold || 3
-  cfg.judgeTimeoutMs = cfg.judgeTimeoutMs || 20000
-  cfg.learning = cfg.learning || { enabled: true }
-  return cfg
-}
-
-let config = loadJson(ALLOWLIST_PATH, null)
-if (!config || typeof config !== 'object') {
-  config = {
+function defaultConfig() {
+  return {
     version: 3,
-    denyKeywords: DEFAULT_DENY_KEYWORDS,
-    allowRules: DEFAULT_ALLOW_RULES,
+    denyKeywords: [...DEFAULT_DENY_KEYWORDS],
+    allowRules: JSON.parse(JSON.stringify(DEFAULT_ALLOW_RULES)),
     denyRules: [],
-    hardCategories: DEFAULT_HARD_CATEGORIES,
+    hardCategories: [...DEFAULT_HARD_CATEGORIES],
     riskyThreshold: 3,
     judgeTimeoutMs: 20000,
     learning: { enabled: true }
   }
-  saveJson(ALLOWLIST_PATH, config)
-} else {
-  config = normalizeConfig(config)
-  if (config.version !== 3) { config.version = 3; saveJson(ALLOWLIST_PATH, config) }
+}
+function defaultLearning() {
+  return { enabled: true, stats: {}, history: {} }
 }
 
-// 热更新：每次审批前重新读盘 allowlist.json（小文件、审批频率低，无性能问题），
-// 使手动修改配置无需重启即可生效
-function reloadConfig() {
-  const disk = loadJson(ALLOWLIST_PATH, null)
-  if (disk && typeof disk === 'object') {
-    const prev = config
-    config = normalizeConfig(disk)
-    if (!config.version) config.version = prev.version || 3
-    learning.enabled = config.learning.enabled !== false
+/** allowlist.json 结构校验：类型错误直接视为损坏（走 .bak 恢复/只读保护），而不是悄悄覆盖 */
+function validateAllowlistShape(raw) {
+  if (!isPlainObject(raw)) return '配置根必须是 JSON 对象'
+  for (const k of ['denyKeywords', 'allowRules', 'denyRules', 'hardCategories']) {
+    if (raw[k] !== undefined && !Array.isArray(raw[k])) return `${k} 必须是数组`
+  }
+  for (const k of ['denyKeywords', 'hardCategories']) {
+    if (Array.isArray(raw[k]) && raw[k].some((x) => typeof x !== 'string')) return `${k} 的每一项必须是字符串`
+  }
+  for (const k of ['allowRules', 'denyRules']) {
+    if (Array.isArray(raw[k]) && raw[k].some((x) => !isPlainObject(x))) return `${k} 的每一项必须是对象`
+  }
+  for (const k of ['riskyThreshold', 'judgeTimeoutMs']) {
+    if (raw[k] !== undefined) {
+      const n = Number(raw[k])
+      if (!Number.isFinite(n) || n <= 0) return `${k} 必须是正数`
+      if (k === 'judgeTimeoutMs' && n > MAX_JUDGE_TIMEOUT_MS) return `${k} 超过上限`
+    }
+  }
+  if (raw.learning !== undefined && !isPlainObject(raw.learning)) return 'learning 必须是对象'
+  return true
+}
+
+/** 旧的自动沉淀规则用理由子串匹配，范围过宽：忽略它们（用户手写的 contains 规则不受影响） */
+function isLegacyAutoRule(r) {
+  if (!isPlainObject(r) || !r.contains || r.exactHash) return false
+  const d = typeof r.description === 'string' ? r.description : ''
+  return d.startsWith('自动沉淀：') || d.includes('flash 同类验证') || d.includes('人工确认后自动放行')
+}
+
+// 旧版（v1）自动补齐 v3 字段；补默认值时使用副本，避免修改模块级默认常量
+function normalizeConfig(raw) {
+  const base = defaultConfig()
+  const src = isPlainObject(raw) ? raw : {}
+  const cfg = { ...base, ...src }
+  cfg.version = 3
+  cfg.denyKeywords = Array.isArray(src.denyKeywords) ? [...src.denyKeywords] : base.denyKeywords
+  cfg.allowRules = (Array.isArray(src.allowRules) ? src.allowRules : base.allowRules)
+    .filter((r) => isPlainObject(r) && !isLegacyAutoRule(r))
+    .map((r) => ({ ...r }))
+  cfg.denyRules = (Array.isArray(src.denyRules) ? src.denyRules : []).filter(isPlainObject).map((r) => ({ ...r }))
+  cfg.hardCategories = Array.isArray(src.hardCategories) ? [...src.hardCategories] : base.hardCategories
+  const rt = Number(src.riskyThreshold)
+  cfg.riskyThreshold = Number.isFinite(rt) && rt >= 1 ? Math.floor(rt) : 3
+  const jt = Number(src.judgeTimeoutMs)
+  cfg.judgeTimeoutMs = Number.isFinite(jt) ? Math.min(MAX_JUDGE_TIMEOUT_MS, Math.max(MIN_JUDGE_TIMEOUT_MS, Math.floor(jt))) : 20000
+  cfg.learning = { ...base.learning, ...(isPlainObject(src.learning) ? src.learning : {}) }
+  return cfg
+}
+
+function validateLearningShape(raw) {
+  if (!isPlainObject(raw)) return '学习状态根必须是 JSON 对象'
+  if (raw.stats !== undefined && !isPlainObject(raw.stats)) return 'stats 必须是对象'
+  if (raw.history !== undefined && !isPlainObject(raw.history)) return 'history 必须是对象'
+  return true
+}
+
+// history：每个 key 最近人工确认过的操作样本（最多 10 个）：{ fp: 操作理由 SHA-256, ctx: 理由摘要 }
+function normalizeLearning(raw) {
+  const src = isPlainObject(raw) ? raw : {}
+  const out = defaultLearning()
+  out.enabled = src.enabled !== false
+  if (isPlainObject(src.stats)) {
+    for (const [k, v] of Object.entries(src.stats)) {
+      const n = Number(v)
+      if (Number.isFinite(n) && n >= 0) out.stats[k] = Math.floor(n)
+    }
+  }
+  if (isPlainObject(src.history)) {
+    for (const [k, arr] of Object.entries(src.history)) {
+      if (!Array.isArray(arr)) continue
+      out.history[k] = arr
+        .map((s) => typeof s === 'string' ? { fp: '', ctx: s.slice(0, 200) } : (isPlainObject(s) ? { fp: typeof s.fp === 'string' ? s.fp : '', ctx: String(s.ctx != null ? s.ctx : (s.fp || '')).slice(0, 200) } : null))
+        .filter(Boolean)
+        .slice(-10)
+    }
+  }
+  return out
+}
+
+/** 加载持久化 JSON：损坏时先从 .bak 恢复；无可用备份则进入只读保护，绝不用默认值覆盖原文件 */
+function loadPersistedJson(path, store, validator, normalize, label) {
+  const main = readJsonCandidate(path, validator)
+  if (main.status === 'ok') return { data: normalize(main.data), missing: false }
+  if (main.status === 'missing') return { data: normalize(null), missing: true }
+  const corruptCopy = quarantineCorruptFile(path)
+  const bak = readJsonCandidate(path + '.bak', validator)
+  if (bak.status === 'ok') {
+    const data = normalize(bak.data)
+    store.recoveredFromBackup = true
+    const ok = saveJson(path, data, { skipBackup: true, force: true })
+    if (ok) {
+      store.error = `主文件损坏，已从 .bak 恢复${corruptCopy ? '（损坏副本：' + corruptCopy + '）' : ''}`
+      console.warn(`[${NAME}] ${label}：${store.error}`)
+    } else {
+      store.degraded = true
+      store.error = `${label} 损坏且从备份恢复写入失败；原文件已保留${corruptCopy ? '（损坏副本：' + corruptCopy + '）' : ''}`
+      console.error(`[${NAME}] ${store.error}`)
+    }
+    return { data, missing: false }
+  }
+  store.degraded = true
+  store.error = `${label} 损坏：${main.error}。已保留原文件，未用默认值覆盖${corruptCopy ? '（损坏副本：' + corruptCopy + '）' : ''}；请修复该文件或从 .bak 恢复。`
+  console.error(`[${NAME}] ${store.error}`)
+  return { data: normalize(null), missing: false }
+}
+
+let config
+let learning
+
+const cfgLoaded = loadPersistedJson(ALLOWLIST_PATH, configStore, validateAllowlistShape, normalizeConfig, '自动审批配置 allowlist.json')
+config = cfgLoaded.data
+if (cfgLoaded.missing) {
+  if (!saveJson(ALLOWLIST_PATH, config)) {
+    configStore.degraded = true
+    configStore.error = '初始化写入默认配置失败；本次运行使用内存默认值'
   }
 }
-
-const learning = loadJson(LEARNING_PATH, { enabled: true, stats: {}, history: {} })
+const learnLoaded = loadPersistedJson(LEARNING_PATH, learningStore, validateLearningShape, normalizeLearning, '学习状态 learning.json')
+learning = learnLoaded.data
 // enabled 以 allowlist.json 的 learning 段为单一配置源（旧 learning.json 的 enabled 仅作兼容回退）
 learning.enabled = config.learning ? config.learning.enabled !== false : learning.enabled !== false
-learning.stats = learning.stats || {}
-// history：每个 key 最近人工确认过的操作样本（最多 10 个）：
-//   { fp: 操作指纹（路径/文件名/项目名，可空）, ctx: 操作背景和目的（justification 摘要） }
-// 供「flash 第三方同类验证」判断新操作是否与已确认样本同类。
-// 兼容旧格式：字符串数组 → { fp, ctx } 对象数组
-learning.history = learning.history || {}
-for (const k of Object.keys(learning.history)) {
-  if (!Array.isArray(learning.history[k])) learning.history[k] = []
-  learning.history[k] = learning.history[k]
-    .map((s) => typeof s === 'string' ? { fp: s, ctx: s } : s)
-    .filter((s) => s && typeof s === 'object')
-    .slice(-10)
+
+function normalizeReverts(raw) {
+  const out = {}
+  if (isPlainObject(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      if (isPlainObject(v)) out[k] = { ...v }
+    }
+  }
+  return out
+}
+// 已发送过恢复请求的事件（幂等记录）；损坏时从 .bak 恢复或拒绝覆盖
+const revertsLoaded = loadPersistedJson(REVERTS_PATH, revertStore, (raw) => isPlainObject(raw) ? true : '恢复记录根必须是 JSON 对象', normalizeReverts, '恢复记录 reverts.json')
+const reverts = revertsLoaded.data
+
+// 热更新：每次审批前重新读盘 allowlist.json，使手动修改配置无需重启即可生效。
+// 读取/解析失败时保留上次有效配置，不覆盖磁盘文件。
+function reloadConfig() {
+  const disk = readJsonCandidate(ALLOWLIST_PATH, validateAllowlistShape)
+  if (disk.status === 'ok') {
+    config = normalizeConfig(disk.data)
+    if (configStore.degraded) { configStore.degraded = false; configStore.error = '' }
+    learning.enabled = config.learning.enabled !== false
+  } else if (disk.status === 'invalid') {
+    configStore.error = `当前磁盘配置无法解析：${disk.error}（继续使用上次有效配置）`
+  }
 }
 
 function looksDeny(text) {
@@ -659,15 +1017,22 @@ function parseReason(reason) {
   return { mode: '', justification: String(reason || '') }
 }
 
-// 规则匹配：tool / mode / category / contains 均满足（缺省表示任意）
+// 规则匹配：tool / mode / category / contains / exactHash 均满足（缺省表示任意）
+// exactHash 用于自动沉淀规则：仅匹配规范化后完全相同的操作理由（SHA-256）
 function matchRule(rules, toolName, mode, category, justification) {
   const list = rules || []
   const j = String(justification || '').toLowerCase()
+  let exactFp
+  let exactReady = false
   for (const rule of list) {
     if (rule.tool && rule.tool !== toolName) continue
     if (rule.mode && rule.mode !== mode) continue
     if (rule.category && rule.category !== category) continue
     if (rule.contains && !j.includes(String(rule.contains).toLowerCase())) continue
+    if (rule.exactHash) {
+      if (!exactReady) { exactFp = extractOperationFingerprint(justification); exactReady = true }
+      if (!exactFp || exactFp !== rule.exactHash) continue
+    }
     return rule
   }
   return null
@@ -676,47 +1041,6 @@ function matchRule(rules, toolName, mode, category, justification) {
 // 计数/学习 key：tool|mode|category（category 为 flash 判定的类别，neutral 走计数）
 function learnKey(toolName, mode, category) {
   return `${toolName}|${mode || 'none'}|${category || 'none'}`
-}
-
-// 从 justification 提取「操作指纹」：路径 / 文件名 / 项目名等有区分度的片段。
-// 沉淀/拒绝规则必须携带指纹，避免宽规则（如 edit+danger 放行所有工作区外编辑）
-// 误放行用户未确认过的其他操作。提取不到 → 返回 null（调用方决定不沉淀）。
-const GENERIC_EN_WORDS = new Set([
-  'update', 'updates', 'updating', 'updated', 'install', 'installs', 'installing',
-  'deploy', 'deploys', 'deploying', 'sync', 'syncing', 'copy', 'copies', 'move',
-  'remove', 'removes', 'adding', 'change', 'changes', 'changing', 'set', 'clean',
-  'test', 'verify', 'check', 'fix', 'fixes', 'fixing', 'modify', 'modifies'
-])
-function extractOperationFingerprint(text) {
-  const s = String(text || '')
-  const candidates = []
-  // 1. 显式路径片段：~/xxx、/xxx/yyy、相对路径（含至少一段目录或文件名）
-  for (const m of s.matchAll(/(?:~\/|\/|\.\/)?[\w@.-]+\/[\w@.\/-]+/g)) {
-    const seg = m[0].replace(/[，。；、,.;:：\s]+$/g, '').trim()
-    if (seg.length >= 5 && seg.length <= 80) candidates.push(seg)
-  }
-  // 2. 带扩展名的文件名：xxx.md/.js/.json/.yml/.env 等
-  for (const m of s.matchAll(/[\w@.-]+\.(?:md|js|json|ya?ml|env|txt|py|ts|css|html|log|mjs|cjs)/gi)) {
-    const seg = m[0]
-    if (seg.length >= 4 && seg.length <= 60) candidates.push(seg)
-  }
-  // 3. 连字符/点分隔的项目或插件名（2-4 段英文标识符）
-  for (const m of s.matchAll(/\b[a-z][\w-]*(?:[-.][a-z][\w-]*){1,3}\b/gi)) {
-    const seg = m[0]
-    if (seg.length >= 6 && seg.length <= 50 && !/^(workspace-write|danger-full-access)$/i.test(seg)) {
-      candidates.push(seg)
-    }
-  }
-  // 4. 单段英文标识符（≥5 字符，排除通用动词/操作词）：README、config 等文档/配置名
-  for (const m of s.matchAll(/\b[a-z][a-z0-9-]{4,}\b/gi)) {
-    const seg = m[0]
-    if (GENERIC_EN_WORDS.has(seg.toLowerCase())) continue
-    if (seg.length <= 40) candidates.push(seg)
-  }
-  if (candidates.length === 0) return null
-  // 取最长片段（最长最有区分度），截断防超长
-  candidates.sort((a, b) => b.length - a.length)
-  return candidates[0].slice(0, 60)
 }
 
 export default {
@@ -740,21 +1064,19 @@ export default {
             const url = new URL(req.url, 'http://localhost')
             const sessionId = url.searchParams.get('sessionId') || ''
             const since = Number.parseInt(url.searchParams.get('since') || '0', 10) || 0
-            const events = []
-            try {
-              const text = readFileSync(EVENTS_PATH, 'utf8')
-              for (const line of text.split('\n')) {
-                if (!line.trim()) continue
-                try {
-                  const ev = JSON.parse(line)
-                  if (!Number.isInteger(ev.id) || ev.id <= since) continue
-                  if (sessionId && ev.sessionId !== sessionId) continue
-                  events.push(ev)
-                } catch { /* 跳过坏行 */ }
-              }
-            } catch { /* events 文件不存在：返回空 */ }
+            const rawLimit = Number.parseInt(url.searchParams.get('limit') || '', 10)
+            const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, MAX_EVENT_PAGE) : DEFAULT_EVENT_PAGE
+            const matched = []
+            for (const ev of loadEventsCached()) {
+              if (!Number.isInteger(ev.id) || ev.id <= since) continue
+              if (sessionId && ev.sessionId !== sessionId) continue
+              matched.push(ev)
+            }
+            const total = matched.length
+            const truncated = total > limit
+            const events = truncated ? matched.slice(-limit) : matched
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' })
-            res.end(JSON.stringify({ events }))
+            res.end(JSON.stringify({ events, truncated, total }))
           },
         })
         console.log(`[${NAME}] 事件 API 已注册：/api/auto-approve/events`)
@@ -783,6 +1105,7 @@ export default {
                 return send(200, getRulesSnapshot())
               }
               if (req.method === 'POST') {
+                if (!isTrustedMutationRequest(req)) return send(403, { ok: false, error: 'forbidden origin' })
                 const body = await readBody(req)
                 const op = String(body.op || '')
                 const kind = String(body.kind || '')
@@ -791,7 +1114,7 @@ export default {
               }
               return send(405, { ok: false, error: 'method not allowed' })
             } catch (e) {
-              send(400, { ok: false, error: String((e && e.message) || e) })
+              send((e && e.statusCode) || 400, { ok: false, error: String((e && e.message) || e) })
             }
           },
         })
@@ -808,6 +1131,7 @@ export default {
                 return send(200, getSetupState())
               }
               if (req.method === 'POST') {
+                if (!isTrustedMutationRequest(req)) return send(403, { ok: false, error: 'forbidden origin' })
                 return send(200, ensureAutoApprovePreset())
               }
               return send(405, { ok: false, error: 'method not allowed' })
@@ -860,6 +1184,8 @@ export default {
       return { ok: false, error: '没有可用的消息投递通道' }
     }
 
+    const revertInFlight = new Set()
+
     try {
       if (ctx.webServer && typeof ctx.webServer.register === 'function') {
         const send = (res, code, obj) => {
@@ -880,9 +1206,15 @@ export default {
               const snaps = loadEventSnapshots(eventId)
               // client 传的是 justification 中的原始路径（可能绝对/相对/裸文件名），多基准对齐快照的绝对路径
               const base = resolveAbsPath(path)
-              const baseName = String(path).split('/').pop()
-              const snap = snaps.find((s) => s.path === base || s.path === path)
-                || snaps.find((s) => s.path.endsWith('/' + path) || (baseName && s.path.endsWith('/' + baseName)))
+              const normPath = (p) => String(p || '').replace(/\\/g, '/').toLowerCase()
+              const baseName = String(path).replace(/\\/g, '/').split('/').pop()
+              const baseNorm = normPath(base)
+              const pathNorm = normPath(path)
+              const snap = snaps.find((s) => normPath(s.path) === baseNorm || normPath(s.path) === pathNorm)
+                || snaps.find((s) => {
+                  const sp = normPath(s.path)
+                  return sp.endsWith('/' + pathNorm) || Boolean(baseName) && sp.endsWith('/' + String(baseName).toLowerCase())
+                })
               if (!snap) return send(res, 404, { ok: false, error: '该事件没有此文件的快照' })
               const before = snap.content
               const after = readSnapshotFile(snap.path)
@@ -909,41 +1241,47 @@ export default {
           handler: async (req, res) => {
             try {
               if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method not allowed' })
+              if (!isTrustedMutationRequest(req)) return send(res, 403, { ok: false, error: 'forbidden origin' })
               const body = await readBody(req)
               const sessionId = String(body.sessionId || '')
               const eventId = Number.parseInt(String(body.eventId || ''), 10)
               if (!sessionId || !Number.isInteger(eventId)) return send(res, 400, { ok: false, error: 'sessionId/eventId 必填' })
-              // 读取事件信息组装撤销指令
-              const event = (() => {
-                try {
-                  const text = readFileSync(EVENTS_PATH, 'utf8')
-                  for (const line of text.split('\n')) {
-                    if (!line.trim()) continue
-                    try {
-                      const ev = JSON.parse(line)
-                      if (ev.id === eventId) return ev
-                    } catch { /* 跳过 */ }
-                  }
-                } catch { /* 无 */ }
-                return null
-              })()
+              // 读取事件信息组装恢复指令（内存索引缓存，文件变化时才重读）
+              const event = findApprovalEvent(eventId)
               if (!event) return send(res, 404, { ok: false, error: '未找到该事件' })
+              if (String(event.sessionId || '') !== sessionId) return send(res, 403, { ok: false, error: '事件不属于该会话，拒绝发送恢复请求' })
+              if ((event.kind || 'auto') !== 'auto') return send(res, 400, { ok: false, error: '仅自动放行事件可以请求恢复' })
+              const rvKey = String(eventId)
+              if (reverts[rvKey] || revertInFlight.has(rvKey)) {
+                return send(res, 409, { ok: false, code: 'already-reverted', error: '该事件已发送过恢复请求，不会重复投递', revert: reverts[rvKey] || null })
+              }
+              // 同步占位，防止并发请求在第一个 await 期间重复投递
+              revertInFlight.add(rvKey)
+              try {
               const files = (event.files || []).map((f) => '`' + f + '`').join('、')
               const snapDir = SNAPSHOTS_DIR
-              // 快照缺失保护：快照被清除后，撤销指令应如实告知 agent，避免其盲目恢复
+              // 快照缺失保护：快照被清除后，恢复指令应如实告知 agent，避免其盲目恢复
               const snaps = loadEventSnapshots(eventId)
               const snapHint = snaps.length > 0
-                ? '改动前的文件内容快照保存在 ' + snapDir + '（按事件 ID 命名），可参考恢复；请确认改动内容后执行撤销。'
+                ? '审批前的文件内容快照保存在 ' + snapDir + '（按事件 ID 命名）。快照是审批前的内容，当前文件可能在此后又被其他操作或用户修改；请先对比差异，只恢复该操作造成的改动，避免覆盖后续修改。'
                 : '注意：该事件已无可用快照（可能已被清除），请基于当前文件内容判断如何恢复原状；无法确定时请先说明再操作。'
-              const content = '请撤销以下自动审批操作带来的文件改动（恢复为审批前的状态）：\n' +
+              const content = '请评估并尝试把以下自动放行操作涉及的文件恢复到审批前的状态。这是发给对话的恢复请求，不是自动回滚；请先对比当前文件与快照，确认不会覆盖后续修改后再动手。\n' +
                 '- 操作：' + (event.justification || event.reason || '(无说明)') + '\n' +
                 '- 涉及文件：' + (files || '(未知)') + '\n' +
                 '- 判定：' + (event.verdict || 'auto') + '（自动放行）\n' +
                 '- 事件时间：' + (event.ts || '') + '\n' +
                 snapHint
               const result = await sendToSession(sessionId, content)
-              audit(`REVERT  event=${eventId} session=${sessionId} via=${result.via || 'none'} | ${event.justification ? event.justification.slice(0, 80) : ''}`)
-              send(res, result.ok ? 200 : 500, result)
+              if (!result.ok) {
+                audit(`REVERT-FAIL event=${eventId} session=${sessionId} | ${result.error || 'send failed'}`)
+                return send(res, 500, result)
+              }
+              const record = { eventId, sessionId, ts: new Date().toISOString(), via: result.via || 'none' }
+              reverts[rvKey] = record
+              const persisted = saveJson(REVERTS_PATH, reverts)
+              audit(`REVERT  event=${eventId} session=${sessionId} via=${result.via || 'none'}${persisted ? '' : ' (幂等记录未落盘)'} | ${event.justification ? event.justification.slice(0, 80) : ''}`)
+              return send(res, 200, { ...result, reverted: true, persisted, record })
+              } finally { revertInFlight.delete(rvKey) }
             } catch (e) {
               send(res, 400, { ok: false, error: String((e && e.message) || e) })
             }
@@ -984,6 +1322,7 @@ export default {
           handler: async (req, res) => {
             try {
               if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'method not allowed' })
+              if (!isTrustedMutationRequest(req)) return send(res, 403, { ok: false, error: 'forbidden origin' })
               const body = await readBody(req)
               const filterSession = String((body && body.sessionId) || '')
               let removed = 0
@@ -992,7 +1331,12 @@ export default {
                   if (!name.endsWith('.json')) continue
                   // 按会话过滤：不匹配则跳过（无过滤时全清）
                   if (filterSession && !snapshotMatchesSession(join(SNAPSHOTS_DIR, name), filterSession)) continue
-                  try { rmSyncSafe(join(SNAPSHOTS_DIR, name)); removed++ } catch { /* 跳过 */ }
+                  try {
+                    const full = join(SNAPSHOTS_DIR, name)
+                    rmSyncSafe(full)
+                    snapshotSessionIndex.delete(full)
+                    removed++
+                  } catch { /* 跳过 */ }
                 }
               } catch { /* 目录不存在 */ }
               audit(`CONFIG  snapshots-clear session=${filterSession || '*'} removed=${removed}`)
@@ -1055,10 +1399,15 @@ export default {
         signal
       })) {
         if (chunk.type === 'text-delta') text += chunk.text
-        else if (chunk.type === 'reasoning-delta') text += chunk.text
-        else if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted')) {
-          const failure = chunk.reason.failure && chunk.reason.failure.message ? chunk.reason.failure.message : chunk.reason.kind
-          throw new Error('flash 调用失败: ' + failure)
+        // 只收集最终答案文本；reasoning-delta 是思考过程，不参与裁决解析
+        else if (chunk.type === 'finish') {
+          const reason = chunk.reason || {}
+          const kind = String(reason.kind || '')
+          const FAIL_KINDS = new Set(['error', 'aborted', 'length', 'max_tokens', 'max-tokens', 'max_output_tokens', 'content-filter', 'content_filter', 'tool-calls', 'tool_calls'])
+          if (FAIL_KINDS.has(kind)) {
+            const failure = reason.failure && reason.failure.message ? reason.failure.message : kind
+            throw new Error('flash 调用失败(' + kind + '): ' + failure)
+          }
         }
       }
       return text
@@ -1077,20 +1426,7 @@ export default {
         '请判断：执行该操作是否会造成无法回补的后果或触碰敏感资源？输出 SAFE 或 RISKY:<类别>。'
       ].join('\n')
       const text = await callFlash(user, SYSTEM_PROMPT, signal)
-      const trimmed = text.trim().toUpperCase()
-      const riskyMatch = trimmed.match(/RISKY\s*[:：]\s*([A-Z_]+)/)
-      if (riskyMatch) {
-        const category = riskyMatch[1].toLowerCase()
-        return { verdict: 'risky', category }
-      }
-      // 裸 RISKY（无类别，旧协议残留）→ 按中立处理（有计数/裁决兜底）
-      if (trimmed.includes('RISKY')) return { verdict: 'risky', category: 'neutral' }
-      if (trimmed.includes('SAFE')) return { verdict: 'safe' }
-      // 模型表达不确定/无法判断（而非复述 prompt）→ 按中立处理（走确认制，fail-safe）
-      if (/无法判断|无法确定|不确定|不能确定|无法评估|UNCERTAIN|CANNOT (JUDGE|DETERMINE|ASSESS)/i.test(text)) {
-        return { verdict: 'risky', category: 'neutral' }
-      }
-      throw new Error('flash 输出无法解析: ' + JSON.stringify(text.slice(0, 120)))
+      return parseJudgeVerdict(text)
     }
 
     const SIMILARITY_PROMPT = [
@@ -1129,12 +1465,7 @@ export default {
         '请判断：新操作是否与某个已批准样本属于同类操作？输出 SAME 或 DIFFERENT。'
       ].join('\n')
       const text = await callFlash(user, SIMILARITY_PROMPT, signal)
-      const trimmed = text.trim().toUpperCase()
-      if (trimmed.includes('DIFFERENT')) return { verdict: 'different' }
-      if (trimmed.includes('SAME')) return { verdict: 'same' }
-      // 无法判断 → 按 different（fail-safe：验证不了就人工）
-      if (/无法判断|不确定|无法确定|UNCERTAIN/i.test(text)) return { verdict: 'different' }
-      throw new Error('同类验证输出无法解析: ' + JSON.stringify(text.slice(0, 120)))
+      return parseSimilarityVerdict(text)
     }
 
     /**
@@ -1207,19 +1538,31 @@ export default {
     }
 
     ctx.on('approval/request', async (req, next) => {
+      let forwarded = false
+      let forwardedOutcome
+      // next()（下游人工审批）最多调用一次：下游若抛错，外层 catch 不会再次弹审批
+      const nextOnce = () => {
+        if (forwarded) throw new Error('内部错误：next() 被重复调用')
+        forwarded = true
+        return Promise.resolve().then(() => next()).then((out) => { forwardedOutcome = out; return out })
+      }
+      const isAborted = () => Boolean(req.signal && req.signal.aborted)
+      const persistLearning = () => {
+        if (!saveJson(LEARNING_PATH, learning)) audit('WARN    学习状态未落盘（磁盘写入失败，内存状态保留）')
+      }
       try {
         reloadConfig()
         const session = req.agent && req.agent.session
-        if (!session) return next()
+        if (!session) return await nextOnce()
         let preset
         try {
           preset = permissionPresets.current(session)
         } catch (error) {
           console.error(`[${NAME}] permissionPresets.current failed`, error)
-          return next()
+          return await nextOnce()
         }
-        if (preset !== PRESET_NAME) return next()
-        if (req.signal && req.signal.aborted) return next()
+        if (preset !== PRESET_NAME) return await nextOnce()
+        if (isAborted()) return await nextOnce()
 
         const toolName = String(req.toolName || 'unknown')
         const reason = String(req.reason || '')
@@ -1230,22 +1573,68 @@ export default {
           ? session.cwd
           : ((session.header && typeof session.header.cwd === 'string') ? session.header.cwd : '')
 
+        /** 记录等待，再交下游人工审批；下游抛错时也记录未放行终态，避免提示条永久 pending */
+        const askHuman = async (sid, tName, tMode, rsn, jst, cat, why) => {
+          recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-pending', { kind: 'manual-pending', category: cat || '', path: why })
+          try {
+            return await nextOnce()
+          } catch (error) {
+            recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-closed', { kind: 'manual-closed', outcome: 'unavailable', category: cat || '', path: why })
+            throw error
+          }
+        }
+
         // 转人工统一处理：记录 pending → 交下游（web answerer）→ 记录终态事件（关闭提示条）
         const forwardToHuman = async (sid, tName, tMode, rsn, jst, cat, why) => {
-          recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-pending', { kind: 'manual-pending', category: cat || '', path: why })
-          const out = await next()
+          const out = await askHuman(sid, tName, tMode, rsn, jst, cat, why)
           if (out === 'allowed-once') {
             recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-approved', { kind: 'manual-approved', category: cat || '', path: why })
           } else if (out === 'rejected') {
             recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-rejected', { kind: 'manual-rejected', category: cat || '', path: why })
+          } else {
+            // cancelled / unavailable / 超时等：明确记录“未放行”终态，避免提示条永久停在等待人工
+            recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-closed', { kind: 'manual-closed', outcome: out == null ? 'unknown' : String(out), category: cat || '', path: why })
           }
           return out
+        }
+
+        /** 自动沉淀白名单：只写 exactHash（整段规范化理由的 SHA-256），绝不写理由子串 */
+        const addLearnedRule = (key, tName, tMode, tCat, hash, label) => {
+          if (!learning.enabled || !hash) return false
+          const rule = { tool: tName, category: tCat, exactHash: hash }
+          if (tMode) rule.mode = tMode
+          if (config.allowRules.some((r) => sameRule(r, rule))) return true
+          rule.description = `自动沉淀：${tCat === 'neutral' ? '中立' : CATEGORY_LABELS[tCat] || tCat} ${label}`
+          config.allowRules.push(rule)
+          if (saveJson(ALLOWLIST_PATH, config)) {
+            audit(`LEARN   ${key} 已沉淀白名单 exactHash=${hash.slice(0, 12)}…（${label}）`)
+            return true
+          }
+          config.allowRules.pop()
+          audit(`WARN    ${key} 沉淀白名单写入失败，规则未生效`)
+          return false
+        }
+
+        /** 人工拒绝 → 永久人工规则（带精确操作哈希；无理由时拦住同类全部请求，拒绝从严） */
+        const addDenyRule = (key, tName, tMode, tCat, hash) => {
+          const rule = { tool: tName, category: tCat }
+          if (tMode) rule.mode = tMode
+          if (hash) rule.exactHash = hash
+          if (!config.denyRules.some((r) => sameRule(r, rule))) {
+            config.denyRules.push(rule)
+            if (saveJson(ALLOWLIST_PATH, config)) {
+              audit(`LEARN   ${key} 被人工拒绝，已升级永久人工 ${JSON.stringify(rule)}`)
+            } else {
+              config.denyRules.pop()
+              audit(`WARN    ${key} 拒绝规则写入失败，本次仍按拒绝处理`)
+            }
+          }
         }
 
         // 1. DENY 层：不可逆危险词 → 转人工（fail-safe，最高优先）
         if (looksDeny(toolName + ' ' + reason)) {
           audit(`DENY    ${toolName} mode=${mode || 'none'} | ${reason.slice(0, 160)}`)
-          return forwardToHuman(sessionId, toolName, mode, reason, justification, '', 'deny')
+          return await forwardToHuman(sessionId, toolName, mode, reason, justification, '', 'deny')
         }
 
         // 2. 白名单层：命中规则 → 直接放行（确定性，不过 flash）
@@ -1258,6 +1647,7 @@ export default {
 
         // 3. flash 判定
         const { verdict, category, timedOut, failed } = await judgeWithFlash(toolName, mode, justification)
+        if (isAborted()) return await nextOnce()
 
         if (verdict === 'safe') {
           audit(`ALLOW   ${toolName} mode=${mode || 'none'} (flash-safe${timedOut ? '，重试后' : ''})`)
@@ -1270,26 +1660,26 @@ export default {
         // 4a. flash 完全失败（超时×2/异常×2）→ 转人工（fail-safe：无法判断绝不自动放行）
         if (failed) {
           audit(`FAILED  ${toolName} mode=${mode || 'none'} → 人工 | ${reason.slice(0, 120)}`)
-          return forwardToHuman(sessionId, toolName, mode, reason, justification, cat, 'flash-failed')
+          return await forwardToHuman(sessionId, toolName, mode, reason, justification, cat, 'flash-failed')
         }
 
         // 4b. 硬风险类别（deletion/credential/remote/system/bulk）→ 直接转人工（必须人工确认，不计数不学习）
         const hard = config.hardCategories || DEFAULT_HARD_CATEGORIES
         if (hard.includes(cat)) {
           audit(`HARD    ${toolName} mode=${mode || 'none'} category=${cat} → 人工 | ${reason.slice(0, 120)}`)
-          return forwardToHuman(sessionId, toolName, mode, reason, justification, cat, 'hard-category')
+          return await forwardToHuman(sessionId, toolName, mode, reason, justification, cat, 'hard-category')
         }
 
         // 4c. 协议外类别（模型输出未知类别）→ 判定不可靠，fail-safe 转人工
         if (cat !== 'neutral') {
           audit(`UNKNOWN ${toolName} mode=${mode || 'none'} category=${cat} → 人工 | ${reason.slice(0, 120)}`)
-          return forwardToHuman(sessionId, toolName, mode, reason, justification, cat, 'unknown-category')
+          return await forwardToHuman(sessionId, toolName, mode, reason, justification, cat, 'unknown-category')
         }
 
         // 4d. denyRules 命中（此前用户裁决拒绝过的 key）→ 直接转人工（拒绝优先于沉淀）
         if (matchRule(config.denyRules, toolName, mode, cat, justification)) {
           audit(`DENYRULE ${toolName} mode=${mode || 'none'} category=${cat} → 人工 | ${reason.slice(0, 120)}`)
-          return forwardToHuman(sessionId, toolName, mode, reason, justification, cat, 'deny-rule')
+          return await forwardToHuman(sessionId, toolName, mode, reason, justification, cat, 'deny-rule')
         }
 
         // 4e. 沉淀规则（带 category 的学习规则，用户批准过）→ 直接放行，不再计数
@@ -1298,13 +1688,13 @@ export default {
         if (learnedRule) {
           audit(`ALLOW   ${toolName} mode=${mode || 'none'} (rule: ${learnedRule.description || '沉淀规则'})`)
           delete learning.stats[key]
-          saveJson(LEARNING_PATH, learning)
+          persistLearning()
           recordAutoAllow(sessionId, toolName, mode, reason, justification, 'learned', { baseDir: sessionCwd })
           return 'allowed-once'
         }
 
-        // 4f. 中立类别（neutral）：人工确认学习制——确认满 N 次后，第 N+1 次起自动放行并沉淀
-        //     （同一 key 被用户确认 N 次后视为可信，后续自动放行并写入沉淀规则）
+        // 4f. 中立类别（neutral）：人工确认学习制——同一 key 被确认满 N 次后，仅当理由哈希与确认样本完全一致、
+        //     或 flash 判为同类操作时才自动放行并沉淀精确规则；否则仍转人工。
         const threshold = config.riskyThreshold || 3
         const confirmed = learning.stats[key] || 0
 
@@ -1314,46 +1704,30 @@ export default {
           const fpHit = Boolean(fingerprint) && samples.some((s) => s.fp === fingerprint)
 
           if (fpHit) {
-            // ① 指纹确定性命中（用户确认过该操作）→ 自动放行 + 沉淀规则
-            if (learning.enabled) {
-              const rule = { tool: toolName, category: cat, contains: fingerprint }
-              if (mode) rule.mode = mode
-              if (!config.allowRules.some((r) => r.tool === rule.tool && r.mode === rule.mode && r.category === rule.category && r.contains === rule.contains)) {
-                rule.description = `自动沉淀：${cat === 'neutral' ? '中立' : CATEGORY_LABELS[cat] || cat} 人工确认后自动放行`
-                config.allowRules.push(rule)
-                saveJson(ALLOWLIST_PATH, config)
-                audit(`LEARN   ${key} 已沉淀白名单 ${JSON.stringify(rule)}`)
-              }
-            }
+            // ① 与用户确认过的操作理由完全一致（SHA-256 精确命中）→ 自动放行 + 沉淀精确规则
+            addLearnedRule(key, toolName, mode, cat, fingerprint, '人工确认后自动放行')
             audit(`ALLOW   ${toolName} mode=${mode || 'none'} (neutral-learned=${confirmed + 1}/${threshold}) | ${reason.slice(0, 100)}`)
             delete learning.stats[key]
             delete learning.history[key]
-            saveJson(LEARNING_PATH, learning)
+            persistLearning()
             recordAutoAllow(sessionId, toolName, mode, reason, justification, 'fpHit', { baseDir: sessionCwd })
             return 'allowed-once'
           }
 
           if (samples.length > 0) {
-            // 指纹未命中 → flash 第三方同类验证：把本次操作背景 + 用户确认样本给 flash，
-            // 语义判断是否属于已确认的同类操作（不依赖关键词）
+            // 理由不完全相同 → flash 语义同类验证：把本次操作背景 + 用户确认样本给 flash
             const sim = await verifySimilarityWithRetry(toolName, mode, justification, samples)
+            if (isAborted()) return await nextOnce()
             if (sim.verdict === 'same') {
-              // 判同类 → 自动放行；有指纹则沉淀规则（无指纹不沉淀，保留样本供后续验证）
+              // 判同类 → 本次自动放行；有精确哈希则沉淀“同一理由”规则（旧样本或空理由不沉淀）
               if (learning.enabled && fingerprint) {
-                const rule = { tool: toolName, category: cat, contains: fingerprint }
-                if (mode) rule.mode = mode
-                if (!config.allowRules.some((r) => r.tool === rule.tool && r.mode === rule.mode && r.category === rule.category && r.contains === rule.contains)) {
-                  rule.description = `自动沉淀：${cat === 'neutral' ? '中立' : CATEGORY_LABELS[cat] || cat} flash 同类验证`
-                  config.allowRules.push(rule)
-                  saveJson(ALLOWLIST_PATH, config)
-                  audit(`LEARN   ${key} flash 判同类，已沉淀白名单 ${JSON.stringify(rule)}`)
-                }
+                addLearnedRule(key, toolName, mode, cat, fingerprint, 'flash 同类验证')
                 delete learning.stats[key]
                 delete learning.history[key]
-                saveJson(LEARNING_PATH, learning)
+                persistLearning()
               } else {
-                // 无指纹：不沉淀，保留样本与阈值位（下次同操作仍靠 flash 验证放行）
-                audit(`SAME    ${toolName} mode=${mode || 'none'} category=${cat} flash 判同类（无指纹，未沉淀）| ${reason.slice(0, 100)}`)
+                // 无可用哈希或学习关闭：不沉淀，保留样本与阈值位（下次不同理由仍靠 flash 验证放行）
+                audit(`SAME    ${toolName} mode=${mode || 'none'} category=${cat} flash 判同类（未沉淀）| ${reason.slice(0, 100)}`)
               }
               audit(`ALLOW   ${toolName} mode=${mode || 'none'} (flash-same) | ${reason.slice(0, 100)}`)
               recordAutoAllow(sessionId, toolName, mode, reason, justification, 'flash-same', { baseDir: sessionCwd })
@@ -1365,68 +1739,73 @@ export default {
 
           // 指纹未命中（且无样本可验证 / 判不同类）：转人工确认
           audit(`RISKY   ${toolName} mode=${mode || 'none'} category=${cat} confirm=${confirmed + 1}/${threshold}（操作未确认过）→ 人工 outcome=? | ${reason.slice(0, 120)}`)
-          recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-pending', { kind: 'manual-pending', category: cat, path: 'neutral-confirm' })
-          const outcome = await next()
+          const outcome = await askHuman(sessionId, toolName, mode, reason, justification, cat, 'neutral-confirm')
           audit(`OUTCOME ${key} outcome=${outcome} | ${reason.slice(0, 80)}`)
-          if (outcome === 'allowed-once' && learning.enabled) {
-            // 批准 → 记录本次操作样本（背景+指纹）；计数保持阈值位
-            recordSample(key, justification)
-            saveJson(LEARNING_PATH, learning)
-            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', learningCount: confirmed, threshold, category: cat, path: 'neutral-confirm' })
-          } else if (outcome === 'rejected') {
-            // 拒绝 → 永久人工（带指纹；提取不到则拦全部同类，拒绝从严）
-            const rule = { tool: toolName, category: cat }
-            if (mode) rule.mode = mode
-            if (fingerprint) rule.contains = fingerprint
-            if (!config.denyRules.some((r) => r.tool === rule.tool && r.mode === rule.mode && r.category === rule.category && r.contains === rule.contains)) {
-              config.denyRules.push(rule)
-              saveJson(ALLOWLIST_PATH, config)
-              audit(`LEARN   ${key} 被人工拒绝，已升级永久人工 ${JSON.stringify(rule)}`)
+          if (outcome === 'allowed-once') {
+            if (learning.enabled) {
+              // 批准 → 记录本次操作样本（背景+理由哈希）；计数保持阈值位
+              recordSample(key, justification)
+              persistLearning()
+              recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', learningCount: confirmed, threshold, category: cat, path: 'neutral-confirm' })
+            } else {
+              recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', category: cat, path: 'neutral-confirm' })
             }
+          } else if (outcome === 'rejected') {
+            addDenyRule(key, toolName, mode, cat, fingerprint)
             delete learning.stats[key]
             delete learning.history[key]
-            saveJson(LEARNING_PATH, learning)
+            persistLearning()
             recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-rejected', { kind: 'manual-rejected', category: cat, path: 'neutral-reject' })
+          } else {
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-closed', { kind: 'manual-closed', outcome: outcome == null ? 'unknown' : String(outcome), category: cat, path: 'neutral-confirm' })
           }
           return outcome
         }
 
         // 前 N 次 → 人工确认
         audit(`RISKY   ${toolName} mode=${mode || 'none'} category=${cat} confirm=${confirmed + 1}/${threshold} → 人工 outcome=? | ${reason.slice(0, 120)}`)
-        recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-pending', { kind: 'manual-pending', category: cat, path: 'neutral-confirm' })
-        const outcome = await next()
+        const outcome = await askHuman(sessionId, toolName, mode, reason, justification, cat, 'neutral-confirm')
         audit(`OUTCOME ${key} outcome=${outcome} | ${reason.slice(0, 80)}`)
 
-        if (outcome === 'allowed-once' && learning.enabled) {
-          // 批准 → 确认计数 +1，并记录本次操作样本（未达阈值，下次同类仍人工确认）
-          learning.stats[key] = confirmed + 1
-          recordSample(key, justification)
-          saveJson(LEARNING_PATH, learning)
-          recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', learningCount: confirmed + 1, threshold, category: cat, path: 'neutral-confirm' })
-        } else if (outcome === 'rejected') {
-          // 拒绝 → 升级为永久人工规则（带操作指纹；提取不到则拦全部同类，拒绝从严）
-          const fingerprint = extractOperationFingerprint(justification)
-          const rule = { tool: toolName, category: cat }
-          if (mode) rule.mode = mode
-          if (fingerprint) rule.contains = fingerprint
-          if (!config.denyRules.some((r) => r.tool === rule.tool && r.mode === rule.mode && r.category === rule.category && r.contains === rule.contains)) {
-            config.denyRules.push(rule)
-            saveJson(ALLOWLIST_PATH, config)
-            audit(`LEARN   ${key} 被人工拒绝，已升级永久人工 ${JSON.stringify(rule)}`)
+        if (outcome === 'allowed-once') {
+          if (learning.enabled) {
+            // 批准 → 确认计数 +1，并记录本次操作样本（未达阈值，下次同类仍人工确认）
+            learning.stats[key] = confirmed + 1
+            recordSample(key, justification)
+            persistLearning()
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', learningCount: confirmed + 1, threshold, category: cat, path: 'neutral-confirm' })
+          } else {
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', category: cat, path: 'neutral-confirm' })
           }
+        } else if (outcome === 'rejected') {
+          // 拒绝 → 升级为永久人工规则（带精确操作哈希；无理由时拦全部同类，拒绝从严）
+          const fingerprint = extractOperationFingerprint(justification)
+          addDenyRule(key, toolName, mode, cat, fingerprint)
           delete learning.stats[key]
           delete learning.history[key]
-          saveJson(LEARNING_PATH, learning)
+          persistLearning()
           recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-rejected', { kind: 'manual-rejected', category: cat, path: 'neutral-reject' })
+        } else {
+          // cancelled/unavailable 等：不计数（下次仍人工确认），但写明确终态关闭提示条
+          recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-closed', { kind: 'manual-closed', outcome: outcome == null ? 'unknown' : String(outcome), category: cat, path: 'neutral-confirm' })
         }
-        // cancelled/unavailable：不计数（用户未表态，下次仍人工确认）
         return outcome
       } catch (error) {
         console.error(`[${NAME}] 判断过程出错，回退人工`, error)
-        return next()
+        // 下游已经调用过则不再调用；结果未知时按 unavailable 返回（绝不自动放行）
+        if (forwarded) return forwardedOutcome === undefined ? 'unavailable' : forwardedOutcome
+        try {
+          return await nextOnce()
+        } catch (fallbackError) {
+          console.error(`[${NAME}] 回退人工审批也失败`, fallbackError)
+          return 'unavailable'
+        }
       }
     }, { prepend: true })
 
-    console.log(`[${NAME}] v3 已挂载：DENY→白名单→denyRules→flash(SAFE/硬类别/中立计数${config.riskyThreshold})→裁决学习（配置: ${ALLOWLIST_PATH}）`)
+    console.log(`[${NAME}] v3 已挂载：DENY→白名单→flash(SAFE/硬类别/中立计数${config.riskyThreshold})→denyRules→裁决学习（配置: ${ALLOWLIST_PATH}）`)
   },
 }
+
+// 纯函数导出：供隔离回归测试直接验证解析、路径提取与规则匹配（不参与插件运行时契约）
+export { extractFiles, extractPathCandidates, extractOperationFingerprint, matchRule, normalizeConfig, validateAllowlistShape, diffLines }
