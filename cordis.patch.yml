@@ -1,12 +1,12 @@
-# dsh-approval-gate-fork bundle patch (applied only while this bundle is enabled):
+# dsh-approval-auto bundle patch (applied only while this bundle is enabled):
 # 1. inserts the fork's Host plugin row;
 # 2. contributes the `auto-approve` permission preset at composition time by
 #    overriding the existing `permission` row (config is replaced wholesale).
 # Disabling or uninstalling the bundle removes this whole layer together with
 # the preset — the plugin never edits the user's profile cordis.patch.yml.
 - insert:
-    - id: dsh-approval-gate-fork
-      name: 'dsh-approval-gate-fork'
+    - id: dsh-approval-auto
+      name: 'dsh-approval-auto'
 - id: permission
   name: '@deepseek-ai/dsh-permission-presets'
   config:

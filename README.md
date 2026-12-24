@@ -1,6 +1,6 @@
 **简体中文** | [English](README.en.md)
 
-# dsh-approval-gate-fork
+# dsh-approval-auto
 
 DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300731/dsh-approval-gate@0.5.0`，保留原 MIT 许可证与版权声明。
 
@@ -12,7 +12,7 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - 权限预设读取改用 DSH 0.4 的 `permissionPresets.current(session)`。
 - 移除模型不支持的强制 `reasoningEffort: 'off'`，避免 WorkBuddy 等模型每次判定失败后回退人工。
 - 会话工作目录兼容 DSH 0.4 的 `session.header.cwd`，保证 diff 快照路径正确。
-- 包名、Host 日志名与 Client 模块 ID 改为独立标识 `dsh-approval-gate-fork`。
+- 包名、Host 日志名与 Client 模块 ID 使用独立标识（当前为 `dsh-approval-auto`）。
 
 ## 功能
 
@@ -24,6 +24,13 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - 用户数据仍位于 `~/.dsh/auto-approve/`：`allowlist.json`、`learning.json`、`reverts.json`、`audit.log`、`events.jsonl` 与 `snapshots/`；配置写入采用原子替换并保留同名 `.bak` 上次版本。
 
 > 安全边界：Flash 判定只看到工具名、目标沙箱模式和 Agent 自己写的操作理由（justification），看不到真实命令参数或 diff。硬风险类别依赖模型对理由的正确分类，不构成对恶意命令或提示注入的确定性隔离；关键词黑名单和人工手动编写的白名单规则均由你自行维护。
+
+## 1.0.1：插件更名为 dsh-approval-auto
+
+- 包名、Host 名称、Client 模块 ID、bundle 行 id/name、客户端 slot id、样式标记与日志前缀统一改为 **`dsh-approval-auto`**；版本号从 `0.5.0-fork.6` 改为 **`1.0.1`**。
+- GitHub 仓库地址仍为 `Lartorias/dsh-approval-gate-fork`（本次仅改包名与版本号），发布标签改为 `v1.0.1`。
+- 用户数据目录保持 `~/.dsh/auto-approve/` 不变，旧的白名单、学习状态、审计与审批事件继续可用；`auto-approve` 权限预设名不变。
+- 桌面 profile 中旧的 `dsh-approval-gate-fork` link 依赖与 bundle 选择需迁移为 `dsh-approval-auto`（已在本机完成；其他机器请先移除旧包名再安装新包）。
 
 ## 0.5.0-fork.5 新增：判定模型可选
 
@@ -65,7 +72,7 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - **恢复请求幂等**：`/api/auto-approve/revert` 只接受当前会话的自动放行事件，发送前同步占位并有持久化记录，重复/并发请求返回 `409` 不再重复投递。写接口增加同源校验，并拒绝来自其他站点的浏览器请求。
 - **白名单护栏**：未限定风险类别、理由子串或精确哈希的宽规则（如只填 `mode=danger-full-access`）必须带 `confirmBroad: true` 二次确认；设置页删除预置白名单前也会确认。
 - **轮询与缓存**：事件查询使用内存索引缓存（文件变化才重读），支持 `limit`（默认 500、上限 2000）与 `truncated/total` 元数据；快照会话过滤使用索引缓存；`readBody` 按字节限流并一次性 UTF-8 解码；审计日志中的换行会被转义。
-- **命名清理**：Client 样式标记、slot id、日志前缀统一为 `dsh-approval-gate-fork`。
+- **命名清理**：Client 样式标记、slot id、日志前缀统一为 `dsh-approval-auto`。
 
 ## 安装
 
@@ -74,10 +81,10 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 本包尚未发布到 npm。安装固定版本标签：
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.6
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.1
 ```
 
-把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.6` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
+把 `desktop` 换成实际使用的 profile。`#v1.0.1` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
 
 若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
 

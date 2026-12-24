@@ -1,4 +1,4 @@
-// Hardening regression tests for dsh-approval-gate-fork:
+// Hardening regression tests for dsh-approval-auto:
 // strict verdict parsing, reasoning/truncation handling, Windows/Chinese path extraction,
 // atomic config writes + rule guardrails, exact-hash learning, terminal events, revert idempotency.
 // Uses a temporary DSH_HOME and mocked Cordis services; no real model or user data is touched.
@@ -27,10 +27,10 @@ const {
   extractOperationFingerprint, matchRule, diffLines,
 } = mod
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
-assert.equal(manifest.version, '0.5.0-fork.6')
+assert.equal(manifest.version, '1.0.1')
 const clientSrc = readFileSync(join(ROOT, 'client.js'), 'utf8')
-assert.match(clientSrc, /data-plugin-css', 'dsh-approval-gate-fork'/)
-assert.doesNotMatch(clientSrc, /id: 'dsh-approval-gate\.(notice|history|settings)'/)
+assert.match(clientSrc, /data-plugin-css', 'dsh-approval-auto'/)
+assert.doesNotMatch(clientSrc, /dsh-approval-gate-fork/)
 
 const DATA = join(TEST_HOME, 'auto-approve')
 const allowPath = join(DATA, 'allowlist.json')

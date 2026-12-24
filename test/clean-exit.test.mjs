@@ -46,7 +46,7 @@ const ENTRY = [
 // ── 1. bundle patch provides the preset at composition time; no manual profile edit is instructed ──
 {
   const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
-  assert.match(patch, /- insert:\s*\n\s+- id: dsh-approval-gate-fork\s*\n\s+name: 'dsh-approval-gate-fork'/)
+  assert.match(patch, /- insert:\s*\n\s+- id: dsh-approval-auto\s*\n\s+name: 'dsh-approval-auto'/)
   assert.match(patch, /- id: permission\s*\n\s+name: '@deepseek-ai\/dsh-permission-presets'/)
   assert.match(patch, /presets:/)
   assert.match(patch, /auto-approve:\s*\n\s+sandbox: workspace-write\s*\n\s+approval: ask/)

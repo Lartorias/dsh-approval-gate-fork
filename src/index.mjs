@@ -1,5 +1,5 @@
 /**
- * dsh-approval-gate-fork — 自动审批（多级判定）持久插件 v3（个人维护分支）
+ * dsh-approval-auto — 自动审批（多级判定）持久插件 v3（个人维护分支）
  *
  * 挂在审批瀑布（approval/request）最前：当会话权限预设为 auto-approve 时，
  * 按「DENY → 白名单 → flash（SAFE/硬类别/中立计数）→ denyRules → 裁决学习」管道判定越界请求。
@@ -35,7 +35,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 
-const NAME = 'dsh-approval-gate-fork'
+const NAME = 'dsh-approval-auto'
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const DATA_DIR = join(DSH_HOME, 'auto-approve')
 const ALLOWLIST_PATH = join(DATA_DIR, 'allowlist.json')
@@ -244,7 +244,7 @@ function diffLines(before, after, contextLines) {
 // auto-approve 权限预设现由本包 cordis.patch.yml（bundle 层）在组合时提供，
 // 禁用或卸载 bundle 后该层自动消失；插件运行时不再改写用户 profile 配置文件。
 // 以下为清理 v0.5.0-fork.3 及更早版本写入 profile 的旧 auto-approve 预设块所用。
-const LEGACY_PRESET_HEADER = /^# ── 自动审批模式（dsh-approval-gate/
+const LEGACY_PRESET_HEADER = /^# ── 自动审批模式（dsh-approval-(?:gate|auto)/
 const LEGACY_AUTO_PRESET = {
   sandbox: 'workspace-write',
   approval: 'ask',
@@ -645,7 +645,7 @@ function getSetupState(catalog) {
  * 当前版本的预设来自 bundle patch，本函数通常无事可做；用户自定义过的预设不会被改动。
  */
 function cleanupLegacyProfilePreset() {
-  const tmp = PROFILE_PATCH_PATH + '.dsh-approval-gate-fork.tmp'
+  const tmp = PROFILE_PATCH_PATH + '.dsh-approval-auto.tmp'
   try {
     if (!existsSync(PROFILE_PATCH_PATH)) return { changed: false, reason: 'no-profile-patch' }
     const raw = readFileSync(PROFILE_PATCH_PATH, 'utf8')

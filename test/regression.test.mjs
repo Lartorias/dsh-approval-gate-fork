@@ -1,4 +1,4 @@
-// Regression test for the dsh-approval-gate-fork host module.
+// Regression test for the dsh-approval-auto host module.
 // Runs entirely against a temporary DSH_HOME and a mock Cordis context.
 import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -17,14 +17,14 @@ writeFileSync(join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml'), '[]\n', 'ut
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
-assert.equal(manifest.name, 'dsh-approval-gate-fork')
-assert.equal(manifest.version, '0.5.0-fork.6')
+assert.equal(manifest.name, 'dsh-approval-auto')
+assert.equal(manifest.version, '1.0.1')
 assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
-assert.match(patch, /id:\s*dsh-approval-gate-fork/)
-assert.match(patch, /name:\s*['"]dsh-approval-gate-fork['"]/)
+assert.match(patch, /id:\s*dsh-approval-auto/)
+assert.match(patch, /name:\s*['"]dsh-approval-auto['"]/)
 const client = readFileSync(join(ROOT, 'client.js'), 'utf8')
-assert.match(client, /id:\s*['"]dsh-approval-gate-fork['"]/, 'client factory id must equal the package name')
+assert.match(client, /id:\s*['"]dsh-approval-auto['"]/, 'client factory id must equal the package name')
 
 const plugin = (await import(new URL('../src/index.mjs', import.meta.url).href)).default
 const DATA = join(TEST_HOME, 'auto-approve')

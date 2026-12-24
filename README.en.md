@@ -1,6 +1,6 @@
 [简体中文](README.md) | **English**
 
-# dsh-approval-gate-fork
+# dsh-approval-auto
 
 Personal maintenance fork of the DeepSeek Harness auto-approval gate, based on `moon09300731/dsh-approval-gate@0.5.0`. The original MIT license and copyright notice are retained in [LICENSE](LICENSE).
 
@@ -12,7 +12,7 @@ Personal maintenance fork of the DeepSeek Harness auto-approval gate, based on `
 - Use the DSH 0.4 permission API: `permissionPresets.current(session)`.
 - Remove the forced `reasoningEffort: 'off'` that models such as WorkBuddy do not support.
 - Fall back to `session.header.cwd` for diff snapshot paths.
-- Use the distinct package, Host log, and Client module identifier `dsh-approval-gate-fork`.
+- Use the distinct package, Host log, and Client module identifier `dsh-approval-auto`.
 
 ## Behavior
 
@@ -21,6 +21,13 @@ Dangerous keywords go straight to a human; normal `workspace-write` whitelist ru
 User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json`, `reverts.json`, `audit.log`, `events.jsonl`, `snapshots/`). Config writes use atomic replace and keep the previous version as `<file>.bak`.
 
 > Security boundary: the Flash judge only sees the tool name, target sandbox mode, and the natural-language justification written by the agent being gated — not the actual command arguments or diff. Hard-risk categories rely on the model classifying that justification correctly and are not a deterministic barrier against malicious commands or prompt injection. Keyword deny lists and hand-written allow rules are maintained by you.
+
+## 1.0.1: renamed to dsh-approval-auto
+
+- Package name, Host name, Client module ID, bundle row id/name, client slot ids, style marker, and log prefix are now **`dsh-approval-auto`**; version is **`1.0.1`** (previous `0.5.0-fork.6`).
+- The GitHub repository URL remains `Lartorias/dsh-approval-gate-fork` (only package name and version changed); the release tag is `v1.0.1`.
+- User data stays under `~/.dsh/auto-approve/` — existing allowlists, learning state, audit logs, and approval events remain usable; the `auto-approve` permission preset name is unchanged.
+- The desktop profile's old `dsh-approval-gate-fork` link dependency and bundle selection must migrate to `dsh-approval-auto` (done on this machine; on other machines remove the old package name before installing the new one).
 
 ## New in 0.5.0-fork.5: selectable judge model
 
@@ -62,7 +69,7 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 - **Idempotent restore request**: `/api/auto-approve/revert` accepts only auto-allowed events of the same session; an in-flight guard and persisted `reverts.json` make duplicates/concurrent requests return `409` without re-delivering. Mutating routes also check same-origin browser headers.
 - **Whitelist guardrails**: broad allow rules with no category, contains, or exactHash (for example `mode=danger-full-access` alone) require `confirmBroad: true` after a confirmation dialog; deleting the preset allow rule also asks for confirmation.
 - **Polling and caches**: event queries use an in-memory index cache refreshed only when the file changes, with a `limit` parameter (default 500, max 2000) and `truncated/total` metadata; snapshot session filtering is cached; `readBody` enforces a byte limit and decodes UTF-8 once; newlines in audit entries are escaped.
-- **Naming cleanup**: client style marker, slot ids, and log prefixes now consistently use `dsh-approval-gate-fork`.
+- **Naming cleanup**: client style marker, slot ids, and log prefixes now consistently use `dsh-approval-auto`.
 
 ## Install
 
@@ -71,10 +78,10 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 This package is not published on npm. Install the pinned release tag:
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.6
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.1
 ```
 
-Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.6` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
+Replace `desktop` with your profile name. Pinning `#v1.0.1` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
 
 If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
 
