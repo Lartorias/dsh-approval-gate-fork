@@ -603,6 +603,7 @@ function getRulesSnapshot(setupState) {
       riskyThreshold: config.riskyThreshold || 3,
       judgeTimeoutMs: config.judgeTimeoutMs || 20000,
       judgeModel: config.judgeModel || null,
+      judgeReasoningEffort: config.judgeReasoningEffort || null,
       learning: { enabled: learning.enabled !== false }
     },
     learning: {
@@ -913,6 +914,7 @@ function defaultConfig() {
     riskyThreshold: 3,
     judgeTimeoutMs: 20000,
     judgeModel: null,
+    judgeReasoningEffort: null,
     learning: { enabled: true }
   }
 }
@@ -940,6 +942,7 @@ function validateAllowlistShape(raw) {
     }
   }
   if (raw.learning !== undefined && !isPlainObject(raw.learning)) return 'learning 必须是对象'
+  if (raw.judgeReasoningEffort !== undefined && raw.judgeReasoningEffort !== null && (typeof raw.judgeReasoningEffort !== 'string' || raw.judgeReasoningEffort.length > 60)) return 'judgeReasoningEffort 必须是字符串或 null'
   if (raw.judgeModel !== undefined && raw.judgeModel !== null) {
     if (!isPlainObject(raw.judgeModel)) return 'judgeModel 必须是对象或 null'
     if (typeof raw.judgeModel.provider !== 'string' || !raw.judgeModel.provider.trim()) return 'judgeModel.provider 必须是非空字符串'
@@ -974,6 +977,7 @@ function normalizeConfig(raw) {
   cfg.judgeModel = isPlainObject(src.judgeModel) && typeof src.judgeModel.provider === 'string' && src.judgeModel.provider.trim() && typeof src.judgeModel.model === 'string' && src.judgeModel.model.trim()
     ? { provider: src.judgeModel.provider.trim(), model: src.judgeModel.model.trim() }
     : null
+  cfg.judgeReasoningEffort = typeof src.judgeReasoningEffort === 'string' && src.judgeReasoningEffort.trim() ? src.judgeReasoningEffort.trim() : null
   cfg.learning = { ...base.learning, ...(isPlainObject(src.learning) ? src.learning : {}) }
   return cfg
 }
@@ -1135,6 +1139,19 @@ export default {
       return getSetupState(catalog)
     }
 
+    /** 规范化模型公布的推理档位元数据；没有公布则返回 null */
+    const normalizeReasoningInfo = (r) => {
+      if (!r || !Array.isArray(r.efforts)) return null
+      const efforts = r.efforts
+        .map((e) => ({ id: String((e && e.id) || ''), name: String((e && (e.name || e.id)) || '') }))
+        .filter((e) => e.id)
+      if (efforts.length === 0) return null
+      return {
+        efforts,
+        defaultEffort: typeof r.defaultEffort === 'string' && r.defaultEffort ? r.defaultEffort : null,
+      }
+    }
+
     /** 读取当前已注册提供方与模型目录（供设置页选择判定模型） */
     const listModelCatalog = async () => {
       // 首选与 DSH 模型选择器完全相同的宿主目录（分组、失败项、默认值都来自同一个投影）
@@ -1148,12 +1165,16 @@ export default {
               const gid = String((g && g.id) || '')
               if (!gid) continue
               const models = (Array.isArray(g.models) ? g.models : [])
-                .map((m) => ({
-                  provider: gid,
-                  id: String((m && (m.id || m.model)) || ''),
-                  name: String((m && (m.name || m.id || m.model)) || ''),
-                  description: m && m.description ? String(m.description) : '',
-                }))
+                .map((m) => {
+                  const reasoning = normalizeReasoningInfo(m && m.reasoning)
+                  return {
+                    provider: gid,
+                    id: String((m && (m.id || m.model)) || ''),
+                    name: String((m && (m.name || m.id || m.model)) || ''),
+                    description: m && m.description ? String(m.description) : '',
+                    ...(reasoning ? { reasoning } : {}),
+                  }
+                })
                 .filter((m) => m.id)
               if (models.length > 0) providers.push({ id: gid, name: String((g && g.name) || gid), models, error: '' })
             }
@@ -1166,7 +1187,7 @@ export default {
               ? { provider: String(cat.default.provider), model: String(cat.default.model) }
               : null
             reloadConfig()
-            return { source: 'modelController.catalog', providers, defaultModel: def, current: config.judgeModel || null }
+            return { source: 'modelController.catalog', providers, defaultModel: def, current: config.judgeModel || null, reasoningEffort: config.judgeReasoningEffort || null }
           }
         }
       } catch (error) {
@@ -1191,14 +1212,25 @@ export default {
         try {
           if (llm && typeof llm.listModels === 'function') {
             const models = await llm.listModels(pid)
-            entry.models = (Array.isArray(models) ? models : [])
-              .map((m) => ({
+            const mapped = []
+            for (const m of (Array.isArray(models) ? models : [])) {
+              const item = {
                 provider: String((m && m.provider) || pid),
                 id: String((m && (m.id || m.model)) || ''),
                 name: String((m && (m.name || m.id || m.model)) || ''),
                 description: m && m.description ? String(m.description) : '',
-              }))
-              .filter((m) => m.id)
+              }
+              if (!item.id) continue
+              if (llm && typeof llm.resolveModelInfo === 'function') {
+                try {
+                  const info = await llm.resolveModelInfo(pid, item.id)
+                  const reasoning = normalizeReasoningInfo(info && info.reasoning)
+                  if (reasoning) item.reasoning = reasoning
+                } catch { /* 元数据读取失败时仍保留该模型，只是不提供显式档位 */ }
+              }
+              mapped.push(item)
+            }
+            entry.models = mapped
           }
         } catch (error) {
           entry.error = String((error && error.message) || error)
@@ -1218,37 +1250,99 @@ export default {
         console.error(`[${NAME}] agentDefaultModel.currentSelection() failed`, error)
       }
       reloadConfig()
-      return { source: 'llm.registry', providers, defaultModel, current: config.judgeModel || null }
+      return { source: 'llm.registry', providers, defaultModel, current: config.judgeModel || null, reasoningEffort: config.judgeReasoningEffort || null }
     }
 
-    /** 保存判定模型选择：null = 跟随全局默认；否则必须存在于当前 llm 模型目录 */
+    /** 校验模型选择；返回保存值（null=跟随全局默认）与实际用于校验推理档位的目标模型 */
+    const resolveJudgeModelChoice = (catalog, value) => {
+      const isReset = value === null || value === undefined || value === '' || value === 'global'
+      if (isReset) return { ok: true, model: null, target: catalog.defaultModel || null }
+      if (!isPlainObject(value) || typeof value.provider !== 'string' || typeof value.model !== 'string' || !value.provider.trim() || !value.model.trim()) {
+        return { ok: false, error: 'judgeModel 必须是 { provider, model } 或 null（跟随全局默认模型）' }
+      }
+      const provider = value.provider.trim()
+      const model = value.model.trim()
+      const entry = catalog.providers.find((p) => p.id === provider)
+      if (!entry) return { ok: false, error: `未知的模型提供方：${provider}` }
+      if (!entry.models.some((m) => m.provider === provider && m.id === model)) {
+        return { ok: false, error: `模型 ${provider}/${model} 不在当前可用模型目录中` }
+      }
+      return { ok: true, model: { provider, model }, target: { provider, model } }
+    }
+
+    /** 找到模型目录里某个精确模型的推理档位元数据 */
+    const findModelReasoning = (catalog, target) => {
+      if (!target) return null
+      const entry = catalog.providers.find((p) => p.id === target.provider)
+      const model = entry && entry.models.find((m) => m.provider === target.provider && m.id === target.model)
+      return (model && model.reasoning) || null
+    }
+
+    /** 校验推理档位：null/undefined/''/'default' = 跟随模型默认；否则必须是该模型公布的档位之一 */
+    const validateJudgeEffort = (catalog, target, value) => {
+      if (value === null || value === undefined || value === '' || value === 'default') return { ok: true, effort: null }
+      if (typeof value !== 'string' || !value.trim() || value.length > 60) {
+        return { ok: false, error: 'judgeReasoningEffort 必须是字符串或 null（跟随模型默认档位）' }
+      }
+      const effort = value.trim()
+      if (!target) return { ok: false, error: '无法确定当前默认模型，不能选择显式推理档位；请先选择具体模型' }
+      const meta = findModelReasoning(catalog, target)
+      const efforts = meta && Array.isArray(meta.efforts) ? meta.efforts : []
+      if (efforts.length === 0) return { ok: false, error: '当前所选模型没有公布可选推理档位，只支持跟随模型默认档位' }
+      if (!efforts.some((e) => e.id === effort)) {
+        return { ok: false, error: `推理档位 ${effort} 不被当前模型支持（可选：${efforts.map((e) => e.id).join(' / ')}）` }
+      }
+      return { ok: true, effort }
+    }
+
+    /** 保存判定模型选择：null = 跟随全局默认；否则必须存在于当前模型目录。已有显式档位在新模型不支持时重置为模型默认。 */
     const setJudgeModelSelection = async (value) => {
       reloadConfig()
       const saved = JSON.stringify(config)
-      let next = null
-      const isReset = value === null || value === undefined || value === '' || value === 'global'
-      if (!isReset) {
-        if (!isPlainObject(value) || typeof value.provider !== 'string' || typeof value.model !== 'string' || !value.provider.trim() || !value.model.trim()) {
-          return { ok: false, error: 'judgeModel 必须是 { provider, model } 或 null（跟随全局默认模型）' }
+      const catalog = await listModelCatalog()
+      const resolved = resolveJudgeModelChoice(catalog, value)
+      if (!resolved.ok) return resolved
+      let nextEffort = config.judgeReasoningEffort || null
+      let effortReset = false
+      if (nextEffort && resolved.target) {
+        const meta = findModelReasoning(catalog, resolved.target)
+        if (!meta || !meta.efforts.some((e) => e.id === nextEffort)) {
+          nextEffort = null
+          effortReset = true
         }
-        const provider = value.provider.trim()
-        const model = value.model.trim()
-        const catalog = await listModelCatalog()
-        const entry = catalog.providers.find((p) => p.id === provider)
-        if (!entry) return { ok: false, error: `未知的模型提供方：${provider}` }
-        if (!entry.models.some((m) => m.provider === provider && m.id === model)) {
-          return { ok: false, error: `模型 ${provider}/${model} 不在当前可用模型目录中` }
-        }
-        next = { provider, model }
       }
-      config.judgeModel = next
+      config.judgeModel = resolved.model
+      config.judgeReasoningEffort = nextEffort
       if (!saveJson(ALLOWLIST_PATH, config)) {
         config = JSON.parse(saved)
         const err = configStore.error
         return { ok: false, error: `保存判定模型失败${err ? '（' + err + '）' : ''}` }
       }
-      audit(`CONFIG  judgeModel → ${next ? next.provider + '/' + next.model : '跟随全局默认模型'}`)
-      return { ok: true, set: true, value: next }
+      audit(`CONFIG  judgeModel → ${resolved.model ? resolved.model.provider + '/' + resolved.model.model : '跟随全局默认模型'}${effortReset ? '（推理档位重置为模型默认）' : ''}`)
+      return { ok: true, set: true, value: resolved.model, reasoningEffort: nextEffort, reasoningEffortReset: effortReset }
+    }
+
+    /** 一次保存模型与推理档位（设置页使用）：模型与档位先整体校验再原子写入 */
+    const setJudgeSelection = async (selection) => {
+      if (!isPlainObject(selection)) return { ok: false, error: 'judgeSelection 必须是对象' }
+      reloadConfig()
+      const saved = JSON.stringify(config)
+      const catalog = await listModelCatalog()
+      const modelValue = selection.model === undefined ? config.judgeModel : selection.model
+      const effortValue = selection.reasoningEffort === undefined ? config.judgeReasoningEffort : selection.reasoningEffort
+      const resolved = resolveJudgeModelChoice(catalog, modelValue)
+      if (!resolved.ok) return resolved
+      const effortResult = validateJudgeEffort(catalog, resolved.target, effortValue)
+      if (!effortResult.ok) return effortResult
+      config.judgeModel = resolved.model
+      config.judgeReasoningEffort = effortResult.effort
+      if (!saveJson(ALLOWLIST_PATH, config)) {
+        config = JSON.parse(saved)
+        const err = configStore.error
+        return { ok: false, error: `保存判定模型失败${err ? '（' + err + '）' : ''}` }
+      }
+      audit(`CONFIG  judgeSelection → ${resolved.model ? resolved.model.provider + '/' + resolved.model.model : '跟随全局默认模型'} · 推理档位=${effortResult.effort || '模型默认'}`)
+      return { ok: true, set: true, value: { model: resolved.model, reasoningEffort: effortResult.effort } }
     }
 
     // ---- “本轮对话全部批准”临时授权（仅内存，绝不跨轮/跨重启持久化）----
@@ -1357,6 +1451,11 @@ export default {
                 if (kind === 'judgeModel') {
                   if (op !== 'set') return send(400, { ok: false, error: 'judgeModel 使用 set 操作' })
                   const result = await setJudgeModelSelection(body.value)
+                  return send(result.ok ? 200 : 400, result)
+                }
+                if (kind === 'judgeSelection') {
+                  if (op !== 'set') return send(400, { ok: false, error: 'judgeSelection 使用 set 操作' })
+                  const result = await setJudgeSelection(body.value)
                   return send(result.ok ? 200 : 400, result)
                 }
                 const result = applyRuleOp(op, kind, body.value)
@@ -1710,6 +1809,12 @@ export default {
       return { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
     }
 
+    /** 设置页显式选择的推理档位；null/未设置时交给 DSH 使用模型默认档位 */
+    const resolveReasoningEffort = () => {
+      const effort = config.judgeReasoningEffort
+      return typeof effort === 'string' && effort ? effort : undefined
+    }
+
     /**
      * 底层 flash 调用：流式请求并累积文本输出（可取消）。
      * 由 judgeOnce / verifySimilarity 共用；异常向上抛，由 withRetry 决定重试或降级。
@@ -1717,19 +1822,21 @@ export default {
      */
     const callFlash = async (userText, systemPrompt, signal) => {
       const { provider, model } = resolveModel()
+      const reasoningEffort = resolveReasoningEffort()
       let text = ''
-      for await (const chunk of llm.stream({
+      const request = {
         provider,
         model,
         messages: [{ role: 'user', content: [{ type: 'text', text: userText }] }],
         system: systemPrompt,
         temperature: 0,
-        // 不强制指定推理档位：不同提供商的档位能力不同，例如 WorkBuddy
-        // deepseek-v4.1-flash 不支持 off；未指定时由适配器使用支持的默认档位。
-        // 256：结论仅几个词，但模型偶发先输出复述/思考文本，64 会被截断导致解析失败
-        maxTokens: 256,
         signal
-      })) {
+      }
+      if (reasoningEffort) request.reasoningEffort = reasoningEffort
+      // 未选择显式档位或 off 时保持 256 的小输出上限；选择需要思考的档位时省略本地 maxTokens，
+      // 让 DSH/适配器的输出上限同时容纳思考与最终结论，避免 256 被思考 token 挤占而截断。
+      if (!reasoningEffort || reasoningEffort === 'off') request.maxTokens = 256
+      for await (const chunk of llm.stream(request)) {
         if (chunk.type === 'text-delta') text += chunk.text
         // 只收集最终答案文本；reasoning-delta 是思考过程，不参与裁决解析
         else if (chunk.type === 'finish') {

@@ -29,6 +29,13 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 - User data stays under `~/.dsh/auto-approve/` — existing allowlists, learning state, audit logs, and approval events remain usable; the `auto-approve` permission preset name is unchanged.
 - The desktop profile's old `dsh-approval-gate-fork` link dependency and bundle selection must migrate to `dsh-approval-auto` (done on this machine; on other machines remove the old package name before installing the new one).
 
+## 1.0.2: reasoning-effort selection for the judge model
+
+- Settings adds a **Reasoning effort** dropdown next to **Judge model**. Its default is **Follow model default** (showing `defaultEffort` when the catalog advertises one); the remaining choices come from the selected model's advertised `reasoning.efforts` (`off / low / medium / high / max`, etc.). Changing the model resets the effort to follow-model-default.
+- Model and effort are validated together through `judgeSelection` and written atomically to `allowlist.json` as `judgeModel` + `judgeReasoningEffort` (`null` = follow the model default). If an existing explicit effort is not supported by a model selected later (including through the legacy `judgeModel` op), the server resets it to `null` and reports `reasoningEffortReset: true`.
+- Judge requests pass `reasoningEffort` when explicitly set; when unset the field is omitted so DSH applies the model's `defaultEffort` (or the adapter default). Explicit non-`off` thinking tiers no longer force `maxTokens: 256`; the DSH/model output cap is used so the reasoning and final verdict fit. `off` or unset keeps the 256-token judge output cap. A `finish=length` truncation still counts as failure: one retry, then human fallback.
+- Each model in `GET /api/auto-approve/models` now carries `reasoning: { efforts, defaultEffort }` when advertised; models without such metadata only offer **Follow model default**.
+
 ## New in 0.5.0-fork.5: selectable judge model
 
 - Settings adds a **Judge model** dropdown. The default choice is **Follow global default model** (showing the current global `provider / model`); other choices are grouped by registered provider from the models currently advertised by `ctx.llm.listProviders()` + `ctx.llm.listModels(provider)`.
@@ -78,10 +85,10 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 This package is not published on npm. Install the pinned release tag:
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.1
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.2
 ```
 
-Replace `desktop` with your profile name. Pinning `#v1.0.1` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
+Replace `desktop` with your profile name. Pinning `#v1.0.2` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
 
 If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
 
@@ -121,7 +128,7 @@ This records a `link:` dependency in the profile, which is suitable for developm
 npm test
 ```
 
-The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains six groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions), the clean-exit suite (bundle-layer preset, no runtime profile writes, legacy whole-entry/preset-only/custom-preserved/CRLF cleanup, disposal backup), and the model-select suite (catalog endpoint, provider grouping, save validation, actual judge request switching, reset to follow-global, unrelated rule writes preserving the selection).
+The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains seven groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions), the clean-exit suite (bundle-layer preset, no runtime profile writes, legacy whole-entry/preset-only/custom-preserved/CRLF cleanup, disposal backup), the model-select suite (catalog endpoint, provider grouping, save validation, actual judge request switching, reset to follow-global, unrelated rule writes preserving the selection), and the reasoning-effort suite (catalog metadata, atomic model+effort validation/save, request `reasoningEffort`/output-cap behavior, reset when switching to a model without that tier).
 
 ## License
 

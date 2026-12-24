@@ -116,7 +116,7 @@ const modelKey = (p, m) => JSON.stringify([p, m])
   assert.match(client, /保存模型/, 'save-model button missing')
   assert.match(client, /刷新模型目录/, 'refresh-catalog button missing')
   assert.match(client, /React\.createElement\('optgroup'/, 'models should be grouped by provider')
-  assert.match(client, /op: 'set', kind: 'judgeModel'/, 'client must save via judgeModel config op')
+  assert.match(client, /op: 'set', kind: 'judgeSelection'/, 'client must save model + reasoning effort via judgeSelection config op')
 }
 
 // ── 1. Model catalog endpoint returns providers grouped models, default and current selection ──

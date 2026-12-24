@@ -32,6 +32,13 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - 用户数据目录保持 `~/.dsh/auto-approve/` 不变，旧的白名单、学习状态、审计与审批事件继续可用；`auto-approve` 权限预设名不变。
 - 桌面 profile 中旧的 `dsh-approval-gate-fork` link 依赖与 bundle 选择需迁移为 `dsh-approval-auto`（已在本机完成；其他机器请先移除旧包名再安装新包）。
 
+## 1.0.2：判定模型增加推理档位
+
+- 设置页「判定模型」旁新增「推理档位」下拉框：默认是 **跟随模型默认档位**（若模型目录公布了 `defaultEffort` 会一并显示），其余选项来自当前所选模型在模型目录中公布的 `reasoning.efforts`（如 `off / low / medium / high / max`）；切换模型时下拉会自动重置为跟随模型默认。
+- 模型与档位通过 `judgeSelection` 一次整体校验并原子写入 `allowlist.json`：`judgeModel` 与 `judgeReasoningEffort`（`null` 表示跟随模型默认）。对此前已保存的显式档位，若改用不支持该档位的模型（通过旧 `judgeModel` 接口或历史配置），服务端会自动重置为 `null` 并在响应中标记 `reasoningEffortReset`。
+- 判定请求会显式传入 `reasoningEffort`；未选择档位时省略该字段，由 DSH 使用所选模型的 `defaultEffort`（或适配器的默认行为）；选择显式非 `off` 思考档位时不再固定 `maxTokens: 256`，由 DSH/适配器默认输出上限同时容纳思考与结论；`off` 或未选择档位仍保留 256 的判定输出上限。若模型仍因长度截断返回 `finish=length`，继续按失败重试一次并转人工。
+- `GET /api/auto-approve/models` 的每个模型现在带上 `reasoning: { efforts, defaultEffort }`（仅模型公布了档位元数据时存在）；没有公布档位的模型只提供「跟随模型默认档位」。
+
 ## 0.5.0-fork.5 新增：判定模型可选
 
 - 设置页新增「判定模型」下拉框：默认选项 **跟随全局默认模型**（显示当前全局默认的 `provider / model`），其余选项按已注册提供方分组列出 `ctx.llm.listProviders()` + `ctx.llm.listModels(provider)` 当前公布的模型。
@@ -81,10 +88,10 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 本包尚未发布到 npm。安装固定版本标签：
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.1
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.2
 ```
 
-把 `desktop` 换成实际使用的 profile。`#v1.0.1` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
+把 `desktop` 换成实际使用的 profile。`#v1.0.2` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
 
 若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
 
@@ -126,7 +133,7 @@ dsh plugin --profile desktop add "<克隆仓库的绝对路径>"
 npm test
 ```
 
-测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含六组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）、本轮全批准测试（pending 前置条件、arming/激活、后续自动放行、手动恢复、拒绝不激活、`turn/end` 失效与前端接管断言）、干净退出测试（bundle 层提供预设、运行时不写 profile、旧块整条/仅预设/自定义保留/CRLF/卸载清理与备份）、模型选择测试（模型目录接口、按提供方分组、保存校验、实际判定请求切换、恢复跟随全局默认、无关规则写入保留选择）。
+测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含七组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）、本轮全批准测试（pending 前置条件、arming/激活、后续自动放行、手动恢复、拒绝不激活、`turn/end` 失效与前端接管断言）、干净退出测试（bundle 层提供预设、运行时不写 profile、旧块整条/仅预设/自定义保留/CRLF/卸载清理与备份）、模型选择测试（模型目录接口、按提供方分组、保存校验、实际判定请求切换、恢复跟随全局默认、无关规则写入保留选择）、推理档位测试（模型档位元数据、模型+档位原子保存与校验、请求 `reasoningEffort`/输出上限行为、切换模型重置不支持档位）。
 
 ## License
 

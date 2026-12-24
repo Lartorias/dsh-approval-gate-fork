@@ -79,6 +79,7 @@ window.__ModuleLoader__.load({
 .ag-set-input::placeholder{color:var(--dsw-alias-label-caption)}
 .ag-set-input-num{width:96px}
 .ag-set-model-select{flex:1 1 280px;min-width:220px;max-width:100%;padding:0 8px}
+.ag-set-reasoning-select{flex:0 1 220px;min-width:180px;max-width:100%;padding:0 8px}
 .ag-set-btn{box-sizing:border-box;height:32px;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;border:1px solid var(--dsw-alias-border-l2);background:transparent;border-radius:16px;justify-content:center;align-items:center;gap:4px;padding:0 14px;font-size:13px;line-height:20px;display:inline-flex;white-space:nowrap}
 .ag-set-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
 .ag-set-btn:disabled{opacity:.4;cursor:default}
@@ -837,6 +838,7 @@ window.__ModuleLoader__.load({
       const [timeoutMs, setTimeoutMs] = React.useState('20000')
       const [modelCatalog, setModelCatalog] = React.useState(null)
       const [modelChoice, setModelChoice] = React.useState('__default__')
+      const [effortChoice, setEffortChoice] = React.useState('__default__')
       const [modelError, setModelError] = React.useState(null)
 
       const load = function () {
@@ -850,6 +852,7 @@ window.__ModuleLoader__.load({
               setModelChoice(data.config.judgeModel && data.config.judgeModel.provider && data.config.judgeModel.model
                 ? modelKey(data.config.judgeModel.provider, data.config.judgeModel.model)
                 : '__default__')
+              setEffortChoice(data.config.judgeReasoningEffort || '__default__')
               setError(null)
             } else {
               setError('加载规则失败：' + JSON.stringify(data).slice(0, 200))
@@ -958,10 +961,11 @@ window.__ModuleLoader__.load({
           if (!Array.isArray(pair) || pair.length !== 2) { showFeedback('无效的模型选择', false); return }
           value = { provider: String(pair[0]), model: String(pair[1]) }
         }
-        api({ op: 'set', kind: 'judgeModel', value: value }).then(function (res) {
+        const effort = effortChoice === '__default__' ? null : effortChoice
+        api({ op: 'set', kind: 'judgeSelection', value: { model: value, reasoningEffort: effort } }).then(function (res) {
           if (res && res.ok) {
             const label = value ? (value.provider + ' / ' + value.model) : '跟随全局默认模型'
-            showFeedback('判定模型已更新为：' + label + '（热更新，仅影响后续判定）')
+            showFeedback('判定模型已更新为：' + label + ' · 推理档位：' + (effort || '模型默认') + '（热更新，仅影响后续判定）')
           }
         })
       }
@@ -994,6 +998,43 @@ window.__ModuleLoader__.load({
           modelOptions.push(React.createElement('option', { key: savedKey, value: savedKey },
             cfg.judgeModel.provider + ' / ' + cfg.judgeModel.model + '（当前模型目录中未找到）'))
         }
+      }
+      const pairFromKey = function (key) {
+        if (key === '__default__') return globalDefault ? [globalDefault.provider, globalDefault.model] : null
+        let pair = null
+        try { pair = JSON.parse(key) } catch (e) { pair = null }
+        return Array.isArray(pair) && pair.length === 2 ? pair : null
+      }
+      const findReasoning = function (pair) {
+        if (!pair) return null
+        for (const p of (catalogData.providers || [])) {
+          const m = (p.models || []).find(function (x) { return x.provider === pair[0] && x.id === pair[1] })
+          if (m) return m.reasoning || null
+        }
+        return null
+      }
+      const selectedReasoning = findReasoning(pairFromKey(modelChoice))
+      const savedReasoning = findReasoning(cfg.judgeModel && cfg.judgeModel.provider && cfg.judgeModel.model
+        ? [cfg.judgeModel.provider, cfg.judgeModel.model]
+        : (globalDefault ? [globalDefault.provider, globalDefault.model] : null))
+      const effectiveEffort = cfg.judgeReasoningEffort
+        ? cfg.judgeReasoningEffort
+        : ('模型默认' + (savedReasoning && savedReasoning.defaultEffort ? ('（' + savedReasoning.defaultEffort + '）') : ''))
+      const effortOptions = [
+        React.createElement('option', { key: '__default__', value: '__default__' },
+          '跟随模型默认档位' + (selectedReasoning && selectedReasoning.defaultEffort ? ('（模型默认：' + selectedReasoning.defaultEffort + '）') : '')),
+      ]
+      const knownEffortIds = new Set()
+      if (selectedReasoning && Array.isArray(selectedReasoning.efforts)) {
+        for (const e of selectedReasoning.efforts) {
+          knownEffortIds.add(e.id)
+          effortOptions.push(React.createElement('option', { key: 'eff-' + e.id, value: e.id },
+            (e.name && e.name !== e.id ? (e.name + '（' + e.id + '）') : e.id) + (e.id === selectedReasoning.defaultEffort ? ' · 模型默认' : '')))
+        }
+      }
+      if (effortChoice !== '__default__' && !knownEffortIds.has(effortChoice)) {
+        effortOptions.push(React.createElement('option', { key: 'eff-missing-' + effortChoice, value: effortChoice },
+          effortChoice + '（当前所选模型目录中未找到）'))
       }
 
       return React.createElement('div', { className: 'ag-set' },
@@ -1033,15 +1074,22 @@ window.__ModuleLoader__.load({
           React.createElement('div', { className: 'ag-set-card-head' },
             React.createElement('div', { className: 'ag-set-card-title' }, '判定模型'),
             React.createElement('p', { className: 'ag-set-card-sub' },
-              '自动审批的风险判定与同类验证使用这里选择的模型；默认跟随全局默认模型。可选列表来自当前进程已注册的模型目录，所选模型会写入本插件的 allowlist.json，不会修改你的对话默认模型。修改后热更新，只影响后续判定请求。')),
+              '自动审批的风险判定与同类验证使用这里选择的模型与推理档位；默认跟随全局默认模型与模型默认档位。可选模型和档位来自当前进程已注册的模型目录，所选配置写入本插件的 allowlist.json，不会修改你的对话默认模型。显式选择非 off 的思考档位时，判定输出不再限制为 256 tokens，以便容纳思考过程。修改后热更新，只影响后续判定请求。')),
           React.createElement('div', { className: 'ag-set-row' },
             React.createElement('select', {
               className: 'ag-set-input ag-set-model-select',
               value: modelChoice,
               disabled: busy,
               'aria-label': '判定模型',
-              onChange: function (e) { setModelChoice(e.target.value) },
+              onChange: function (e) { setModelChoice(e.target.value); setEffortChoice('__default__') },
             }, modelOptions),
+            React.createElement('select', {
+              className: 'ag-set-input ag-set-reasoning-select',
+              value: effortChoice,
+              disabled: busy,
+              'aria-label': '推理档位',
+              onChange: function (e) { setEffortChoice(e.target.value) },
+            }, effortOptions),
             React.createElement('button', {
               type: 'button',
               className: 'ag-set-btn ag-set-btn-primary',
@@ -1055,7 +1103,10 @@ window.__ModuleLoader__.load({
               onClick: function () { setModelCatalog(null); setModelError(null); load() },
             }, '刷新模型目录'),
           ),
-          React.createElement('p', { className: 'ag-set-card-sub' }, '当前生效：' + effectiveModel),
+          React.createElement('p', { className: 'ag-set-card-sub' }, '当前生效：' + effectiveModel + ' · 推理档位：' + effectiveEffort),
+          !selectedReasoning
+            ? React.createElement('p', { className: 'ag-set-note' }, '当前所选模型未公布可选推理档位，仅支持「跟随模型默认档位」（按模型/提供方默认行为调用）。')
+            : null,
           modelError
             ? React.createElement('p', { className: 'ag-set-err' }, '模型目录读取失败：' + modelError + '（请确认宿主插件已重新加载，或点「刷新模型目录」重试）')
             : !modelCatalog
