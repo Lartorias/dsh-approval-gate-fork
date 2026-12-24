@@ -871,18 +871,18 @@ window.__ModuleLoader__.load({
 
       const setupNow = function () {
         setBusy(true)
-        fetch('/api/auto-approve/setup', { method: 'POST' })
+        // 只读检查当前进程是否加载了插件包提供的 auto-approve 预设；不再写入 profile 配置
+        fetch('/api/auto-approve/setup', { headers: { 'cache-control': 'no-cache' } })
           .then(function (r) { return r.json() })
           .then(function (res) {
-            if (res && res.ok) {
-              if (res.status === 'already') showFeedback('权限预设已配置，无需操作')
-              else showFeedback('已写入 cordis.patch.yml，请重启 dsh web 生效（status=' + res.status + '）')
+            if (res && res.configured !== undefined) {
+              if (res.configured) showFeedback('auto-approve 预设已加载')
+              else showFeedback('当前进程未加载 auto-approve 预设；请确认插件包已启用并重启 DSH', false)
             } else {
-              showFeedback((res && res.error) || '初始化失败', false)
+              showFeedback((res && res.error) || '检查失败', false)
             }
             load()
-          })
-          .catch(function (e) { showFeedback('初始化请求失败：' + String((e && e.message) || e), false) })
+          }).catch(function (e) { showFeedback('检查请求失败：' + String((e && e.message) || e), false) })
           .finally(function () { setBusy(false) })
       }
 
@@ -939,21 +939,21 @@ window.__ModuleLoader__.load({
             )
           : null,
 
-        // ---- 初始化卡片 ----
+        // ---- 权限预设卡片（由 bundle patch 提供，不再写 profile 配置） ----
         React.createElement('div', { className: 'ag-set-card' },
           React.createElement('div', { className: 'ag-set-card-head' },
-            React.createElement('div', { className: 'ag-set-card-title' }, '初始化权限预设'),
+            React.createElement('div', { className: 'ag-set-card-title' }, '权限预设'),
             React.createElement('p', { className: 'ag-set-card-sub' },
-              '安装后需在 profile 的 cordis.patch.yml 添加 auto-approve 权限预设（预设表在配置构造时冻结，无法自动扩展）。' +
-              (setup.configured ? '当前已配置 ✓' : '当前未检测到，可一键写入。'))),
+              'auto-approve 预设由插件包自带的 bundle patch 在启动组合时提供，不会写入或修改你的 profile 的 cordis.patch.yml。禁用或卸载插件包后，预设与界面随插件层一起移除，恢复原生审批；历史审批数据保留在 ~/.dsh/auto-approve/。' +
+              (setup.configured ? '当前已加载 ✓' : '当前进程未加载：请确认插件包已启用，并重启 DSH。'))),
           React.createElement('div', { className: 'ag-set-row' },
             React.createElement('button', {
               type: 'button',
-              className: 'ag-set-btn' + (setup.configured ? '' : ' ag-set-btn-primary'),
+              className: 'ag-set-btn',
               disabled: busy,
               onClick: setupNow,
-            }, setup.configured ? '重新检查' : '一键配置权限预设'),
-            !setup.configured ? React.createElement('span', { className: 'ag-set-note' }, '写入后需重启 dsh web 生效') : null,
+            }, '重新检查'),
+            !setup.configured ? React.createElement('span', { className: 'ag-set-note' }, '插件包启用并重启 DSH 后生效') : null,
           ),
         ),
 

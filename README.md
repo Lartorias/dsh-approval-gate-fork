@@ -24,6 +24,16 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 
 > 安全边界：Flash 判定只看到工具名、目标沙箱模式和 Agent 自己写的操作理由（justification），看不到真实命令参数或 diff。硬风险类别依赖模型对理由的正确分类，不构成对恶意命令或提示注入的确定性隔离；关键词黑名单和人工手动编写的白名单规则均由你自行维护。
 
+## 0.5.0-fork.4：干净退出（禁用/卸载恢复原样）
+
+- **预设改为由插件包提供**：`auto-approve` 权限预设写在包自带的 `cordis.patch.yml`（bundle 层）中，启动组合时覆盖 `permission` 行加入该预设；插件包禁用或卸载后，这一层随插件一起移除，权限选择器回到原生的 `read-only / workspace-write / danger-full-access`，不需要手工改回 profile。
+- **运行时不再改写 profile 配置**：已移除设置页的“一键写入 profile”逻辑与 `POST /api/auto-approve/setup` 的写文件行为（现在只读检查当前进程的权限目录）；安装、使用、禁用、卸载都不需要编辑你的 `cordis.patch.yml`。
+- **运行态清理**：插件卸载/禁用时，Cordis 生命周期会注销审批瀑布监听、HTTP 路由与 `session/event` 监听；客户端 `conversation.composer` / `conversation.input.dock` / `conversation.view` / `settings.section` 注册与样式标签随插件作用域销毁；“本轮对话全部批准”授权与待人工计数仅存内存，随进程/插件销毁立即失效。
+- **旧版残留自动清理（<=0.5.0-fork.3）**：若 profile 的 `cordis.patch.yml` 中仍有旧版插件写入的 `auto-approve` 预设块（模板完全一致时），插件禁用/卸载的清理会将其移除，并把清理前原文备份到 `~/.dsh/auto-approve/profile-cordis.patch.before-cleanup.yml`；若你手改过预设内容或整条 `permission` 条目不是旧版插件追加的，则只移除未改动的 `auto-approve` 子块、保留你的自定义条目。已迁移到新版本的 profile 无需清理。
+- **会话兼容**：`auto-approve` 与原生 `workspace-write` 预设使用相同旋钮（`sandbox: workspace-write` + `approval: ask`）。禁用后仍在记录为该预设的会话会按匹配到的 `workspace-write` 生效，审批交回原生人工确认，不会留下失效的权限状态。
+- **数据保留**：`~/.dsh/auto-approve/` 下的白名单、学习状态、审计与审批记录不随卸载删除，便于审计或重新启用后继续使用；它们不会在插件禁用时被加载。确认不再需要时可手动删除该目录。
+- **生效时机**：有 HMR 时禁用/卸载会重新组合并卸载插件；没有 HMR 或被禁用的组合包仍驻留时，需重启 DSH。重启后启动组合中不再出现 `auto-approve` 与该插件的 UI/审批逻辑。
+
 ## 0.5.0-fork.3 新增：本轮对话全部批准
 
 - **三个选项**：插件在 `conversation.composer` 链中以 priority 0.5 接管 `escalate sandbox to ...` 类审批，显示「拒绝」「本轮对话全部批准」「允许一次」；第三个选项仅在本插件确实正在等待人工审批（`auto-approve` 预设）时出现，不会给其他预置的审批提供该选项。
@@ -55,10 +65,10 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 本包尚未发布到 npm。安装固定版本标签：
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.3
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.4
 ```
 
-把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.3` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
+把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.4` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
 
 若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
 
@@ -66,7 +76,7 @@ dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-
 dsh plugin --profile desktop remove dsh-approval-gate
 ```
 
-配置文件需包含 `auto-approve` 预设。若旧会话记录的权限仍是 `workspace-write`，需手动切换到「自动审批（Flash）」：
+插件包启用后会在 DSH 启动组合时自动提供 `auto-approve` 权限预设，无需再编辑 profile 的 `cordis.patch.yml`。若当前会话记录的权限仍是 `workspace-write`，需手动切换到「自动审批（Flash）」：
 
 ```text
 /permission auto-approve
@@ -80,7 +90,7 @@ dsh plugin --profile desktop remove dsh-approval-gate
 dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<新标签>
 ```
 
-升级后如提示需要重新加载，重启 DSH 或按插件管理器提示操作。旧会话若未采用新预设，可能需要再次执行 `/permission auto-approve`。
+升级后如提示需要重新加载，重启 DSH 或按插件管理器提示操作。旧会话若未采用新预设，可能需要再次执行 `/permission auto-approve`。从 `<=0.5.0-fork.3` 升级后，旧版写在 profile 里的预设块不再需要，可在插件禁用/卸载时自动清理，或按上面的迁移说明手动删除。
 
 ### 本地开发安装
 
@@ -100,7 +110,7 @@ dsh plugin --profile desktop add "<克隆仓库的绝对路径>"
 npm test
 ```
 
-测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含四组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）、本轮全批准测试（pending 前置条件、arming/激活、后续自动放行、手动恢复、拒绝不激活、`turn/end` 失效与前端接管断言）。
+测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含五组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）、本轮全批准测试（pending 前置条件、arming/激活、后续自动放行、手动恢复、拒绝不激活、`turn/end` 失效与前端接管断言）、干净退出测试（bundle 层提供预设、运行时不写 profile、旧块整条/仅预设/自定义保留/CRLF/卸载清理与备份）。
 
 ## License
 

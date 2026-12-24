@@ -22,6 +22,16 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 
 > Security boundary: the Flash judge only sees the tool name, target sandbox mode, and the natural-language justification written by the agent being gated — not the actual command arguments or diff. Hard-risk categories rely on the model classifying that justification correctly and are not a deterministic barrier against malicious commands or prompt injection. Keyword deny lists and hand-written allow rules are maintained by you.
 
+## Clean exit in 0.5.0-fork.4: disabling/uninstalling restores the original setup
+
+- **The preset lives in the bundle layer**: `auto-approve` is contributed by the package's own `cordis.patch.yml` bundle patch, which overrides the `permission` row during composition. Disabling or uninstalling the bundle removes that layer together with the plugin, so the permission chooser returns to the native `read-only / workspace-write / danger-full-access` entries without editing the profile back.
+- **No runtime profile writes**: the Settings page no longer offers a one-click profile writer, and `POST /api/auto-approve/setup` no longer writes files (it only reports whether the current process loaded the preset). Installing, using, disabling, and uninstalling never require editing your `cordis.patch.yml`.
+- **Runtime teardown**: Cordis lifecycle disposal removes the approval waterfall listener, HTTP routes, and the `session/event` listener; client registrations in `conversation.composer`, `conversation.input.dock`, `conversation.view`, and `settings.section`, plus the injected style tag, are torn down with the plugin scope. Turn-wide grants and pending-human counters exist only in memory and disappear with the plugin/process.
+- **Legacy cleanup (<=0.5.0-fork.3)**: if the profile's `cordis.patch.yml` still contains the exact preset block written by older versions, plugin disposal removes it and saves the pre-cleanup text to `~/.dsh/auto-approve/profile-cordis.patch.before-cleanup.yml`. A user-customized preset is left untouched; if the whole `permission` entry is not the legacy generated template, only the unmodified `auto-approve` sub-block is removed and your custom entry stays. Profiles already migrated to the bundle-layer model need no cleanup.
+- **Session compatibility**: `auto-approve` and native `workspace-write` share the same knobs (`sandbox: workspace-write` + `approval: ask`). Existing sessions recorded as `auto-approve` resolve to the matching `workspace-write` preset after the plugin is gone, and approvals fall back to the native human confirmation — no broken permission state remains.
+- **Data retained**: `~/.dsh/auto-approve/` (allowlist, learning, audit, approval events, snapshots) is kept for audit and re-enable; it is not loaded while the plugin is disabled. Delete the directory manually if you no longer need it.
+- **When it takes effect**: with HMR, disabling/uninstalling recomposes and unloads the plugin immediately; without HMR (or while a disabled bundle stays resident), restart DSH. After restart, `auto-approve` and the plugin's UI/approval logic are absent from the composition.
+
 ## New in 0.5.0-fork.3: approve all for the rest of this turn
 
 - **Third choice**: for sandbox-escalation approval prompts handled by this plugin, the approval card offers "Reject", "Approve all for this turn", and "Allow once". The third choice appears only when this plugin (under the `auto-approve` preset) is actually waiting for a human decision; other presets never get this option.
@@ -53,10 +63,10 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 This package is not published on npm. Install the pinned release tag:
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.3
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.4
 ```
 
-Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.3` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
+Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.4` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
 
 If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
 
@@ -64,7 +74,7 @@ If the upstream `dsh-approval-gate` bundle is installed, remove it first so only
 dsh plugin --profile desktop remove dsh-approval-gate
 ```
 
-The profile must contain an `auto-approve` permission preset. Existing sessions recorded as `workspace-write` must switch explicitly:
+Once the bundle is enabled, the `auto-approve` permission preset is supplied by the package's bundle patch at DSH startup composition; no edit to the profile's `cordis.patch.yml` is needed. Existing sessions recorded as `workspace-write` must switch explicitly:
 
 ```text
 /permission auto-approve
@@ -78,7 +88,7 @@ Install a newer release tag:
 dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<new-tag>
 ```
 
-Restart DSH or reload when prompted by the plugin manager. The default model used by the judge follows `agentDefaultModel.currentSelection()`, not temporary model changes within a session.
+Restart DSH or reload when prompted by the plugin manager. The default model used by the judge follows `agentDefaultModel.currentSelection()`, not temporary model changes within a session. After upgrading from `<=0.5.0-fork.3`, the old inline profile block is no longer needed: plugin disposal removes it automatically, or you can delete it manually using the migration note above.
 
 ### Local development install
 
@@ -96,7 +106,7 @@ This records a `link:` dependency in the profile, which is suitable for developm
 npm test
 ```
 
-The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains four groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), and the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions).
+The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains five groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions), and the clean-exit suite (bundle-layer preset, no runtime profile writes, legacy whole-entry/preset-only/custom-preserved/CRLF cleanup, disposal backup).
 
 ## License
 

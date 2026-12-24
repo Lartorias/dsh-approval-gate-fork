@@ -241,30 +241,103 @@ function diffLines(before, after, contextLines) {
   }
 }
 
-// auto-approve 权限预设（一键初始化时写入 cordis.patch.yml 的 permission 条目）
-const AUTO_APPROVE_PRESET_YAML = `      auto-approve:
-        sandbox: workspace-write
-        approval: ask
-        name: 自动审批（Flash）
-        description: Flash 预判写入/命令是否不可回补：安全自动批准，有风险转人工审批。
-`
-// 无 permission 条目时追加的完整预设块
-const FULL_PERMISSION_BLOCK = `
-# ── 自动审批模式（dsh-approval-gate）─────────────────────────
-- id: permission
-  name: '@deepseek-ai/dsh-permission-presets'
-  config:
-    presets:
-      read-only:
-        sandbox: read-only
-        approval: ask
-      workspace-write:
-        sandbox: workspace-write
-        approval: ask
-      danger-full-access:
-        sandbox: danger-full-access
-        approval: never
-`
+// auto-approve 权限预设现由本包 cordis.patch.yml（bundle 层）在组合时提供，
+// 禁用或卸载 bundle 后该层自动消失；插件运行时不再改写用户 profile 配置文件。
+// 以下为清理 v0.5.0-fork.3 及更早版本写入 profile 的旧 auto-approve 预设块所用。
+const LEGACY_PRESET_HEADER = /^# ── 自动审批模式（dsh-approval-gate/
+const LEGACY_AUTO_PRESET = {
+  sandbox: 'workspace-write',
+  approval: 'ask',
+  name: '自动审批（Flash）',
+  description: 'Flash 预判写入/命令是否不可回补：安全自动批准，有风险转人工审批。',
+}
+const LEGACY_PERMISSION_ENTRY = [
+  '- id: permission',
+  "  name: '@deepseek-ai/dsh-permission-presets'",
+  '  config:',
+  '    presets:',
+  '      read-only:',
+  '        sandbox: read-only',
+  '        approval: ask',
+  '      workspace-write:',
+  '        sandbox: workspace-write',
+  '        approval: ask',
+  '      danger-full-access:',
+  '        sandbox: danger-full-access',
+  '        approval: never',
+]
+function indentWidth(line) {
+  const m = String(line).match(/^ */)
+  return m ? m[0].length : 0
+}
+/**
+ * 从 profile cordis.patch.yml 文本中移除旧版插件写入的 auto-approve 预设块。
+ * 仅当预设字段与本插件模板完全一致时才删除；用户自定义过的预设不动。
+ * 若整个 permission 条目都是旧版插件追加的（模板完全一致且有旧标记注释），一并移除该条目。
+ * @returns {{changed:boolean, text:string, removedEntry:boolean, reason?:string}}
+ */
+function removeLegacyAutoApproveBlock(text) {
+  const raw = String(text == null ? '' : text)
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n'
+  const lines = raw.split(/\r?\n/)
+  let changed = false
+  let removedEntry = false
+  // 找到 permission 条目（顶层 `- id: permission`）的范围
+  let entryStart = -1
+  for (let i = 0; i < lines.length; i++) if (/^- id:\s*permission\s*(?:#.*)?$/.test(lines[i])) { entryStart = i; break }
+  if (entryStart === -1) return { changed: false, text: raw, removedEntry: false, reason: 'permission-entry-not-found' }
+  let entryEnd = entryStart + 1
+  while (entryEnd < lines.length && !/^- /.test(lines[entryEnd])) entryEnd++
+  let presetIdx = -1
+  for (let i = entryStart + 1; i < entryEnd; i++) {
+    if (/^\s+auto-approve:\s*(?:#.*)?$/.test(lines[i])) { presetIdx = i; break }
+  }
+  if (presetIdx === -1) return { changed: false, text: raw, removedEntry: false, reason: 'auto-approve-preset-not-found' }
+  const baseIndent = indentWidth(lines[presetIdx])
+  let presetEnd = presetIdx + 1
+  while (presetEnd < entryEnd) {
+    const line = lines[presetEnd]
+    if (!line.trim()) { presetEnd++; continue }
+    if (/^\s*#/.test(line)) { presetEnd++; continue }
+    if (indentWidth(line) > baseIndent) { presetEnd++; continue }
+    break
+  }
+  // 校验预设内容与插件模板完全一致（用户手改过则保留）
+  const fields = {}
+  for (let i = presetIdx + 1; i < presetEnd; i++) {
+    const line = lines[i]
+    if (!line.trim() || /^\s*#/.test(line)) continue
+    if (indentWidth(line) !== baseIndent + 2) return { changed: false, text: raw, removedEntry: false, reason: 'preset-customized' }
+    const m = line.trim().match(/^([A-Za-z0-9_-]+):\s*(.*?)\s*$/)
+    if (!m) return { changed: false, text: raw, removedEntry: false, reason: 'preset-customized' }
+    fields[m[1]] = m[2].replace(/^['"]|['"]$/g, '')
+  }
+  const keys = Object.keys(fields)
+  const expectedKeys = Object.keys(LEGACY_AUTO_PRESET)
+  if (keys.length !== expectedKeys.length || expectedKeys.some((k) => fields[k] !== LEGACY_AUTO_PRESET[k])) {
+    return { changed: false, text: raw, removedEntry: false, reason: 'preset-customized' }
+  }
+  lines.splice(presetIdx, presetEnd - presetIdx)
+  changed = true
+  const entryEndAfter = entryEnd - (presetEnd - presetIdx)
+  // 判断 permission 条目是否也是旧版插件追加的默认模板（含旧标记注释）
+  let markerIdx = entryStart - 1
+  while (markerIdx >= 0 && !lines[markerIdx].trim()) markerIdx--
+  const hasMarker = markerIdx >= 0 && LEGACY_PRESET_HEADER.test(lines[markerIdx].trim())
+  const entryLines = lines.slice(entryStart, entryEndAfter).filter((l) => l.trim() && !/^\s*#/.test(l)).map((l) => l.replace(/\s+$/, ''))
+  if (hasMarker && entryLines.length === LEGACY_PERMISSION_ENTRY.length && entryLines.every((l, i) => l === LEGACY_PERMISSION_ENTRY[i])) {
+    // 同时移除紧邻旧条目的空行，避免留下多余空白
+    let removeFrom = markerIdx
+    let removeTo = entryEndAfter
+    if (removeTo < lines.length && !lines[removeTo].trim()) removeTo++
+    lines.splice(removeFrom, removeTo - removeFrom)
+    removedEntry = true
+  }
+  let result = lines.join(eol).replace(/[ \t]+$/gm, '')
+  if (!result.endsWith(eol)) result += eol
+  result = result.replace(/(\r?\n)+$/, eol)
+  return { changed, text: result, removedEntry }
+}
 
 // 自动放行事件序号（进程内递增，重启后从现有文件恢复，避免与历史重复）
 let eventSeq = 0
@@ -518,7 +591,7 @@ function isTrustedMutationRequest(req) {
 }
 
 /** 配置快照（供设置页展示；区分预置默认值与当前值） */
-function getRulesSnapshot() {
+function getRulesSnapshot(setupState) {
   reloadConfig()
   return {
     config: {
@@ -540,7 +613,7 @@ function getRulesSnapshot() {
       allowRules: DEFAULT_ALLOW_RULES,
       hardCategories: DEFAULT_HARD_CATEGORIES
     },
-    setup: getSetupState(),
+    setup: setupState || getSetupState(),
     storage: {
       config: { degraded: configStore.degraded, error: configStore.error, recoveredFromBackup: configStore.recoveredFromBackup },
       learning: { degraded: learningStore.degraded, error: learningStore.error, recoveredFromBackup: learningStore.recoveredFromBackup }
@@ -548,59 +621,47 @@ function getRulesSnapshot() {
   }
 }
 
-/** 检查权限预设是否已配置（供设置页初始化卡片） */
-function getSetupState() {
+/**
+ * 权限预设由本包 bundle patch 的 permission 行覆盖提供（组合期生效），
+ * 插件运行期间不再写 profile 的 cordis.patch.yml。这里只读当前进程的权限目录用于诊断。
+ */
+function getSetupState(catalog) {
+  const patchPath = PROFILE_PATCH_PATH
+  if (catalog && Array.isArray(catalog.options)) {
+    const configured = catalog.options.some((o) => o && o.value === 'auto-approve')
+    return { configured, source: 'permission-catalog', patchPath, providedBy: 'bundle' }
+  }
   try {
-    const text = readFileSync(PROFILE_PATCH_PATH, 'utf8')
-    return { configured: text.includes('auto-approve:'), patchPath: PROFILE_PATCH_PATH }
+    const text = readFileSync(patchPath, 'utf8')
+    return { configured: text.includes('auto-approve:'), source: 'legacy-profile-patch', patchPath }
   } catch (e) {
-    return { configured: false, patchPath: PROFILE_PATCH_PATH, error: String((e && e.message) || e) }
+    return { configured: false, source: 'unavailable', patchPath, error: String((e && e.message) || e) }
   }
 }
 
-/** 一键初始化：在 cordis.patch.yml 中写入 auto-approve 权限预设（文本级操作，保留注释格式） */
-function ensureAutoApprovePreset() {
+/**
+ * 仅在插件卸载/禁用清理时调用：把旧版本（<=0.5.0-fork.3）写入 profile 的 auto-approve 预设移除。
+ * 当前版本的预设来自 bundle patch，本函数通常无事可做；用户自定义过的预设不会被改动。
+ */
+function cleanupLegacyProfilePreset() {
+  const tmp = PROFILE_PATCH_PATH + '.dsh-approval-gate-fork.tmp'
   try {
-    const text = readFileSync(PROFILE_PATCH_PATH, 'utf8')
-    if (text.includes('auto-approve:')) return { ok: true, status: 'already', needRestart: false }
-
-    const lines = text.split('\n')
-    let permIdx = -1
-    for (let i = 0; i < lines.length; i++) {
-      if (/^- id:\s*permission\s*$/.test(lines[i])) { permIdx = i; break }
-    }
-
-    if (permIdx === -1) {
-      // 无 permission 条目：追加完整预设块
-      const next = text.replace(/\s*$/, '') + FULL_PERMISSION_BLOCK + AUTO_APPROVE_PRESET_YAML
-      writeFileSync(PROFILE_PATCH_PATH, next, 'utf8')
-      return { ok: true, status: 'added-entry', needRestart: true }
-    }
-
-    // 有 permission 条目：在其 presets 块末尾插入 auto-approve
-    // presets 子项缩进 6；找到 presets: 后的最后一个缩进 ≥6 的连续行，在其后插入
-    let presetsIdx = -1
-    for (let i = permIdx; i < lines.length; i++) {
-      if (/^ {4}presets:\s*$/.test(lines[i])) { presetsIdx = i; break }
-      if (i > permIdx && /^- /.test(lines[i]) && !/^ {2,}- /.test(lines[i])) break // 下一个顶层条目
-    }
-    if (presetsIdx === -1) {
-      // permission 条目存在但没有 presets 键：在 config 下补 presets（简化处理）
-      return { ok: false, status: 'no-presets-key', needRestart: false, error: 'permission 条目缺少 presets 键，请手动添加' }
-    }
-    // 从 presetsIdx 往下找最后一个 presets 子项行（缩进 6 且非注释空行），直到顶层条目/文件尾
-    let insertAt = presetsIdx
-    for (let i = presetsIdx + 1; i < lines.length; i++) {
-      const line = lines[i]
-      if (/^ {6}\S/.test(line) || /^ {8}\S/.test(line)) { insertAt = i; continue }
-      if (/^ {0,4}\S/.test(line) && !/^ {6,}\S/.test(line)) break // 缩进 <6 的非空行 = 离开 presets 区
-      if (/^\s*$/.test(line)) continue
-    }
-    lines.splice(insertAt + 1, 0, AUTO_APPROVE_PRESET_YAML.replace(/\n$/, ''))
-    writeFileSync(PROFILE_PATCH_PATH, lines.join('\n'), 'utf8')
-    return { ok: true, status: 'added-preset', needRestart: true }
+    if (!existsSync(PROFILE_PATCH_PATH)) return { changed: false, reason: 'no-profile-patch' }
+    const raw = readFileSync(PROFILE_PATCH_PATH, 'utf8')
+    const res = removeLegacyAutoApproveBlock(raw)
+    if (!res.changed) return res
+    ensureDataDir()
+    const backup = join(DATA_DIR, 'profile-cordis.patch.before-cleanup.yml')
+    writeFileSync(backup, raw, 'utf8')
+    writeFileSync(tmp, res.text, 'utf8')
+    renameSync(tmp, PROFILE_PATCH_PATH)
+    audit(`CLEANUP 已移除旧版 auto-approve 预设${res.removedEntry ? '（含旧 permission 条目）' : ''}，备份：${backup}`)
+    console.log(`[${NAME}] 已从 profile 清理旧版 auto-approve 预设${res.removedEntry ? '（整条 permission 覆盖项）' : ''}`)
+    return { changed: true, removedEntry: res.removedEntry, backup }
   } catch (e) {
-    return { ok: false, status: 'error', needRestart: false, error: String((e && e.message) || e) }
+    try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+    console.error(`[${NAME}] 清理旧版 profile 预设失败`, e)
+    return { changed: false, error: String((e && e.message) || e) }
   }
 }
 
@@ -1053,6 +1114,16 @@ export default {
     const permissionPresets = ctx.permissionPresets
     const agentDefaultModel = ctx.get('agentDefaultModel')
     const PRESET_NAME = 'auto-approve'
+    /** 只读探测当前运行进程的权限预设目录（bundle patch 提供的 auto-approve 应在其中） */
+    const getPresetSetupState = () => {
+      let catalog
+      try {
+        if (permissionPresets && typeof permissionPresets.catalog === 'function') catalog = permissionPresets.catalog()
+      } catch (error) {
+        console.error(`[${NAME}] permissionPresets.catalog() failed`, error)
+      }
+      return getSetupState(catalog)
+    }
 
     // ---- “本轮对话全部批准”临时授权（仅内存，绝不跨轮/跨重启持久化）----
     // state='arming'：客户端已选择该选项，正在等待当前这次人工审批以 allowed-once 结算；
@@ -1150,7 +1221,7 @@ export default {
             }
             try {
               if (req.method === 'GET' || req.method === 'HEAD') {
-                return send(200, getRulesSnapshot())
+                return send(200, getRulesSnapshot(getPresetSetupState()))
               }
               if (req.method === 'POST') {
                 if (!isTrustedMutationRequest(req)) return send(403, { ok: false, error: 'forbidden origin' })
@@ -1176,11 +1247,13 @@ export default {
             }
             try {
               if (req.method === 'GET' || req.method === 'HEAD') {
-                return send(200, getSetupState())
+                return send(200, getPresetSetupState())
               }
               if (req.method === 'POST') {
                 if (!isTrustedMutationRequest(req)) return send(403, { ok: false, error: 'forbidden origin' })
-                return send(200, ensureAutoApprovePreset())
+                // 兼容旧界面/脚本：不再写 profile 文件，只报告当前 bundle 预设是否已加载
+                const state = getPresetSetupState()
+                return send(200, { ok: true, status: state.configured ? 'already' : 'bundle-not-loaded', needRestart: !state.configured, ...state })
               }
               return send(405, { ok: false, error: 'method not allowed' })
             } catch (e) {
@@ -1466,6 +1539,8 @@ export default {
       if (offTurnGrantRoute) { try { offTurnGrantRoute() } catch (e) {} }
       turnGrants.clear()
       pendingHumans.clear()
+      // 干净退出：旧版本写进 profile 的预设在这里恢复；新版本的预设由 bundle 层自动随插件移除
+      try { cleanupLegacyProfilePreset() } catch (e) { console.error(`[${NAME}] cleanup failed`, e) }
     })
 
     const resolveModel = () => {
@@ -1942,4 +2017,4 @@ export default {
 }
 
 // 纯函数导出：供隔离回归测试直接验证解析、路径提取与规则匹配（不参与插件运行时契约）
-export { extractFiles, extractPathCandidates, extractOperationFingerprint, matchRule, normalizeConfig, validateAllowlistShape, diffLines }
+export { extractFiles, extractPathCandidates, extractOperationFingerprint, matchRule, normalizeConfig, validateAllowlistShape, diffLines, removeLegacyAutoApproveBlock, getSetupState, cleanupLegacyProfilePreset }

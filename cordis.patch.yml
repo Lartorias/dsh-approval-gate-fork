@@ -1,7 +1,27 @@
-# dsh-approval-gate-fork bundle patch: inserts the personal fork's plugin row.
-# NOTE: the 'auto-approve' permission preset itself must be added manually
-# to the profile's cordis.patch.yml (see README) — dynamic plugins cannot
-# extend the frozen presets table.
+# dsh-approval-gate-fork bundle patch (applied only while this bundle is enabled):
+# 1. inserts the fork's Host plugin row;
+# 2. contributes the `auto-approve` permission preset at composition time by
+#    overriding the existing `permission` row (config is replaced wholesale).
+# Disabling or uninstalling the bundle removes this whole layer together with
+# the preset — the plugin never edits the user's profile cordis.patch.yml.
 - insert:
     - id: dsh-approval-gate-fork
       name: 'dsh-approval-gate-fork'
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+      auto-approve:
+        sandbox: workspace-write
+        approval: ask
+        name: 自动审批（Flash）
+        description: Flash 预判写入/命令是否不可回补：安全自动批准，有风险转人工审批。

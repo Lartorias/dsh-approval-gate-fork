@@ -18,7 +18,7 @@ writeFileSync(join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml'), '[]\n', 'ut
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 assert.equal(manifest.name, 'dsh-approval-gate-fork')
-assert.equal(manifest.version, '0.5.0-fork.3')
+assert.equal(manifest.version, '0.5.0-fork.4')
 assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
 assert.match(patch, /id:\s*dsh-approval-gate-fork/)
@@ -30,6 +30,7 @@ const plugin = (await import(new URL('../src/index.mjs', import.meta.url).href))
 const DATA = join(TEST_HOME, 'auto-approve')
 
 let currentPreset = 'auto-approve'
+let catalogHasAuto = true
 let nextOutcome = 'unavailable'
 let nextCalls = 0
 let llmMode = 'safe'
@@ -45,7 +46,7 @@ const ctx = {
       return currentPreset
     },
     catalog() {
-      return { options: [{ value: 'read-only' }, { value: 'workspace-write' }, { value: 'danger-full-access' }, { value: 'auto-approve' }] }
+      return { options: [{ value: 'read-only' }, { value: 'workspace-write' }, { value: 'danger-full-access' }, ...(catalogHasAuto ? [{ value: 'auto-approve' }] : [])] }
     },
   },
   llm: {
@@ -156,14 +157,27 @@ assert.equal(out, 'allowed-once')
 assert.equal(nextCalls, 1)
 assert.equal(events().length, before)
 
-// 6. Setup state follows this process's DSH_PROFILE_DIR and detects the configured preset there.
+// 6. Setup state reads the live permission catalog; the setup API never writes the profile file anymore.
 const setupRoute = routes.get('/api/auto-approve/setup')
 let responseBody = ''
 await setupRoute.handler({ method: 'GET' }, { writeHead() {}, end(s) { responseBody += s || '' } })
 const setup = JSON.parse(responseBody)
-assert.equal(setup.configured, false, 'temp desktop profile intentionally has no auto-approve preset')
+assert.equal(setup.configured, true)
+assert.equal(setup.source, 'permission-catalog')
 assert.equal(setup.patchPath, join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml'))
-writeFileSync(join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml'), 'auto-approve: test\n', 'utf8')
+catalogHasAuto = false
+responseBody = ''
+await setupRoute.handler({ method: 'GET' }, { writeHead() {}, end(s) { responseBody += s || '' } })
+assert.equal(JSON.parse(responseBody).configured, false)
+const patchFile = join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml')
+const patchBefore = readFileSync(patchFile, 'utf8')
+responseBody = ''
+await setupRoute.handler({ method: 'POST', headers: {} }, { writeHead() {}, end(s) { responseBody += s || '' } })
+const legacyAction = JSON.parse(responseBody)
+assert.equal(legacyAction.ok, true)
+assert.equal(legacyAction.configured, false)
+assert.equal(readFileSync(patchFile, 'utf8'), patchBefore, 'setup API must not modify profile cordis.patch.yml')
+catalogHasAuto = true
 responseBody = ''
 await setupRoute.handler({ method: 'GET' }, { writeHead() {}, end(s) { responseBody += s || '' } })
 assert.equal(JSON.parse(responseBody).configured, true)
