@@ -133,6 +133,32 @@ window.__ModuleLoader__.load({
 .ag-snap-bar{flex:none;display:flex;align-items:center;gap:8px;padding:6px 14px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;flex-wrap:wrap}
 .ag-snap-bar b{color:var(--dsw-alias-label-secondary);font-weight:500}
 .ag-snap-bar-spacer{flex:1 1 auto}
+
+/* ---- 本轮对话全部批准：审批卡片 / 状态指示 ---- */
+.ag-approval-root{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;padding:8px calc(var(--dsh-composer-side-clearance, 16px) + 16px) 12px}
+.ag-approval-card{overflow:hidden;width:100%;max-width:var(--dsh-chat-content-width, 720px);border:1px solid var(--dsw-alias-state-warn-secondary);border-radius:var(--dsw-radius-xl, 16px);background:var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));box-shadow:var(--dsw-shadow-lv2)}
+.ag-approval-strip{display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-state-warn-primary);font-size:13px;line-height:18px}
+.ag-approval-strip-dot{flex:none;font-size:11px;line-height:16px}
+.ag-approval-body{box-sizing:border-box;display:flex;flex-direction:column;gap:6px;max-height:var(--dsh-composer-text-max-height, 240px);overflow-y:auto;padding:12px 16px 0}
+.ag-approval-headline{color:var(--dsw-alias-label-primary);font-size:15px;font-weight:500;line-height:24px;word-break:break-word}
+.ag-approval-desc{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;word-break:break-word;white-space:pre-wrap}
+.ag-approval-note{margin:0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
+.ag-approval-error{margin:0;padding:0 16px 8px;color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px}
+.ag-approval-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:14px 16px}
+.ag-approval-btn{box-sizing:border-box;height:32px;padding:0 14px;border-radius:16px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
+.ag-approval-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.ag-approval-btn:disabled{opacity:.4;cursor:default}
+.ag-approval-btn-danger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-danger);color:var(--dsw-alias-state-error-primary)}
+.ag-approval-btn-grant{border-color:var(--dsw-alias-state-warn-secondary);background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-state-warn-label)}
+.ag-approval-btn-grant:hover:not(:disabled){background:var(--dsw-alias-state-warn-secondary)}
+.ag-approval-btn-primary{border:none;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground)}
+.ag-approval-btn-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
+.ag-grant-bar{box-sizing:border-box;display:flex;align-items:center;gap:8px;border:1px solid var(--dsw-alias-state-warn-primary);background:var(--dsw-alias-state-warn-tertiary);border-radius:12px;padding:6px 10px 6px 12px;margin-bottom:6px;color:var(--dsw-alias-state-warn-label);font-size:12px;line-height:18px}
+.ag-grant-dot{flex:none;font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary)}
+.ag-grant-text{flex:1 1 auto;min-width:0;font-weight:500}
+.ag-grant-btn{flex:none;height:24px;padding:0 10px;border-radius:12px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:22px;cursor:pointer;white-space:nowrap}
+.ag-grant-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.ag-grant-btn:disabled{opacity:.4;cursor:default}
 `
 
     const VERDICT_LABELS = {
@@ -140,7 +166,8 @@ window.__ModuleLoader__.load({
       'flash-safe': 'Flash 判定安全',
       learned: '沉淀规则',
       fpHit: '已确认操作',
-      'flash-same': 'Flash 同类验证'
+      'flash-same': 'Flash 同类验证',
+      'turn-grant': '本轮全批准'
     }
     const VERDICT_NEUTRAL = new Set(['rule', 'learned', 'fpHit', 'flash-same'])
     const HARD_CATEGORIES = new Set(['deletion', 'credential', 'remote', 'system', 'bulk'])
@@ -195,6 +222,29 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // ---- 本轮对话全部批准：状态查询 / 启用 / 恢复逐次审批 ----
+    function fetchTurnGrant(sessionId) {
+      return fetch('/api/auto-approve/turn-grant?sessionId=' + encodeURIComponent(sessionId || ''), { headers: { 'cache-control': 'no-cache' } })
+        .then(function (r) { return r.json() })
+    }
+    function requestTurnGrant(sessionId, action) {
+      const payload = { sessionId: sessionId }
+      if (action) payload.action = action
+      return fetch('/api/auto-approve/turn-grant', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).then(function (r) {
+        return r.json().catch(function () { return {} }).then(function (data) {
+          if (!r.ok || !data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + r.status))
+          return data
+        })
+      })
+    }
+    function notifyGrantChanged() {
+      try { window.dispatchEvent(new Event('dsh-approval-gate:grant-changed')) } catch (e) {}
+    }
+
     // ================= ✅ 自动放行提示条（conversation.input.dock，order=30） =================
     function NoticeStrip(props) {
       const frame = resolveFrame(props.slotsProps || {})
@@ -203,6 +253,8 @@ window.__ModuleLoader__.load({
       const sinceRef = React.useRef(0)
       const lastShownIdRef = React.useRef(0) // 已弹过的事件最大 id（跨会话全局递增，防重复弹历史）
       const hideTimerRef = React.useRef(null)
+      const [grant, setGrant] = React.useState(null)
+      const [grantBusy, setGrantBusy] = React.useState(false)
 
       React.useEffect(function () {
         let alive = true
@@ -252,59 +304,199 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
 
-      if (!notice) return null
-      const kind = notice.kind || 'auto'
-      const isPending = kind === 'manual-pending'
-      const isManual = kind === 'manual-approved' || kind === 'manual-rejected'
-      // 文案
-      let title = ''
-      let tagText = ''
-      let glyph = null
-      if (isPending) {
-        title = '等待人工审批：' + (notice.justification || notice.reason || '')
-        tagText = '人工审批中'
-        glyph = React.createElement('span', { className: 'ag-notice-glyph-warn' }, '◔')
-      } else if (kind === 'manual-closed') {
-        title = '未放行：' + (notice.justification || notice.reason || '')
-        tagText = notice.outcome === 'cancelled' ? '已取消 · 未放行' : '未完成 · 未放行'
-        glyph = React.createElement('span', { className: 'ag-notice-glyph-err' }, '✕')
-      } else if (kind === 'manual-approved') {
-        const lc = notice.learningCount !== undefined ? notice.learningCount : null
-        const th = notice.threshold || 3
-        title = '人工审批通过：' + (notice.justification || notice.reason || '')
-        tagText = lc !== null ? ('学习 ' + lc + '/' + th + '，满 ' + th + ' 次后精确/同类放行') : '人工审批通过'
-        glyph = React.createElement('span', { className: 'ag-notice-glyph-warn' }, '✓')
-      } else if (kind === 'manual-rejected') {
-        title = '已拒绝：' + (notice.justification || notice.reason || '')
-        tagText = rejectLabel(notice).replace('人工拒绝', '已拒绝')
-        glyph = React.createElement('span', { className: 'ag-notice-glyph-err' }, '✕')
-      } else {
-        title = (notice.justification || notice.reason || '')
-        const label = VERDICT_LABELS[notice.verdict] || notice.verdict || '自动放行'
-        tagText = '自动放行 · ' + label
-        glyph = React.createElement(GlyphCheck, null)
+      // 本轮对话全部批准：轮询授权状态（选择后、手动恢复、轮次结束时刷新）
+      React.useEffect(function () {
+        let alive = true
+        if (!sessionId) { setGrant(null); return }
+        const loadGrant = function () {
+          fetchTurnGrant(sessionId).then(function (data) {
+            if (!alive) return
+            setGrant(data && data.active ? data : null)
+          }).catch(function () {})
+        }
+        loadGrant()
+        const grantTimer = setInterval(loadGrant, 2000)
+        const onChange = function () { loadGrant() }
+        window.addEventListener('dsh-approval-gate:grant-changed', onChange)
+        return function () {
+          alive = false
+          clearInterval(grantTimer)
+          window.removeEventListener('dsh-approval-gate:grant-changed', onChange)
+        }
+      }, [sessionId])
+
+      const revokeGrant = function () {
+        if (grantBusy) return
+        setGrantBusy(true)
+        requestTurnGrant(sessionId, 'revoke').then(function () {
+          setGrant(null)
+          notifyGrantChanged()
+        }).catch(function () {}).finally(function () { setGrantBusy(false) })
       }
-      const cardCls = 'ag-notice-card' + (isPending ? ' ag-notice-card-pending' : (isManual || kind === 'manual-closed') ? ' ag-notice-card-manual' : '')
-      return React.createElement('div', { className: 'ag-notice' },
-        React.createElement('div', { className: cardCls },
-          React.createElement('span', { className: 'ag-notice-glyph' }, glyph),
-          React.createElement('div', { className: 'ag-notice-body' },
-            React.createElement('div', { className: 'ag-notice-head' },
-              React.createElement('span', { className: 'ag-notice-tool' }, notice.tool || 'tool'),
-              React.createElement('span', { className: 'ag-notice-text' }, title),
-            ),
-            React.createElement('div', { className: 'ag-notice-meta' },
-              React.createElement('span', { className: isPending ? 'ag-tag-warn' : (kind === 'manual-rejected' || kind === 'manual-closed') ? 'ag-tag-err' : kind === 'manual-approved' ? 'ag-tag-warn' : 'ag-tag' + (VERDICT_NEUTRAL.has(notice.verdict) ? ' ag-tag-neutral' : '') }, tagText),
-              React.createElement('span', { className: 'ag-time' }, fmtTime(notice.ts)),
-            ),
-          ),
+
+      if (!notice && !grant) return null
+      const children = []
+      if (grant) {
+        children.push(React.createElement('div', { className: 'ag-grant-bar', key: 'grant-bar', role: 'status' },
+          React.createElement('span', { className: 'ag-grant-dot' }, '●'),
+          React.createElement('span', { className: 'ag-grant-text' }, '本轮对话：后续审批全部自动放行中（本轮结束自动失效）'),
           React.createElement('button', {
-            type: 'button',
-            className: 'ag-notice-close',
-            title: '关闭提示',
-            'aria-label': '关闭提示',
-            onClick: function () { setNotice(null) },
-          }, '✕'),
+            type: 'button', className: 'ag-grant-btn', disabled: grantBusy, onClick: revokeGrant,
+            title: '关闭本轮全批准，恢复逐次人工审批',
+          }, grantBusy ? '处理中…' : '恢复逐次审批'),
+        ))
+      }
+      if (notice) {
+        const kind = notice.kind || 'auto'
+        const isPending = kind === 'manual-pending'
+        const isManual = kind === 'manual-approved' || kind === 'manual-rejected'
+        // 文案
+        let title = ''
+        let tagText = ''
+        let glyph = null
+        if (isPending) {
+          title = '等待人工审批：' + (notice.justification || notice.reason || '')
+          tagText = '人工审批中'
+          glyph = React.createElement('span', { className: 'ag-notice-glyph-warn' }, '◔')
+        } else if (kind === 'manual-closed') {
+          title = '未放行：' + (notice.justification || notice.reason || '')
+          tagText = notice.outcome === 'cancelled' ? '已取消 · 未放行' : '未完成 · 未放行'
+          glyph = React.createElement('span', { className: 'ag-notice-glyph-err' }, '✕')
+        } else if (kind === 'manual-approved') {
+          const lc = notice.learningCount !== undefined ? notice.learningCount : null
+          const th = notice.threshold || 3
+          title = '人工审批通过：' + (notice.justification || notice.reason || '')
+          if (notice.grantAction === 'approve-turn') tagText = '人工通过 · 已选择本轮对话全部批准'
+          else tagText = lc !== null ? ('学习 ' + lc + '/' + th + '，满 ' + th + ' 次后精确/同类放行') : '人工审批通过'
+          glyph = React.createElement('span', { className: 'ag-notice-glyph-warn' }, '✓')
+        } else if (kind === 'manual-rejected') {
+          title = '已拒绝：' + (notice.justification || notice.reason || '')
+          tagText = rejectLabel(notice).replace('人工拒绝', '已拒绝')
+          glyph = React.createElement('span', { className: 'ag-notice-glyph-err' }, '✕')
+        } else {
+          title = (notice.justification || notice.reason || '')
+          const label = VERDICT_LABELS[notice.verdict] || notice.verdict || '自动放行'
+          tagText = '自动放行 · ' + label
+          glyph = React.createElement(GlyphCheck, null)
+        }
+        const cardCls = 'ag-notice-card' + (isPending ? ' ag-notice-card-pending' : (isManual || kind === 'manual-closed') ? ' ag-notice-card-manual' : '')
+        children.push(React.createElement('div', { className: cardCls, key: 'notice-card' },
+            React.createElement('span', { className: 'ag-notice-glyph' }, glyph),
+            React.createElement('div', { className: 'ag-notice-body' },
+              React.createElement('div', { className: 'ag-notice-head' },
+                React.createElement('span', { className: 'ag-notice-tool' }, notice.tool || 'tool'),
+                React.createElement('span', { className: 'ag-notice-text' }, title),
+              ),
+              React.createElement('div', { className: 'ag-notice-meta' },
+                React.createElement('span', { className: isPending ? 'ag-tag-warn' : (kind === 'manual-rejected' || kind === 'manual-closed') ? 'ag-tag-err' : kind === 'manual-approved' ? 'ag-tag-warn' : 'ag-tag' + (VERDICT_NEUTRAL.has(notice.verdict) ? ' ag-tag-neutral' : '') }, tagText),
+                React.createElement('span', { className: 'ag-time' }, fmtTime(notice.ts)),
+              ),
+            ),
+            React.createElement('button', {
+              type: 'button',
+              className: 'ag-notice-close',
+              title: '关闭提示',
+              'aria-label': '关闭提示',
+              onClick: function () { setNotice(null) },
+            }, '✕'),
+          ))
+      }
+      return React.createElement('div', { className: 'ag-notice' }, children)
+    }
+
+    // ================= 人工审批卡片（接管 conversation.composer，增加“本轮对话全部批准”） =================
+    // 仅当宿主确认“当前有本插件等待中的人工审批”（managed）时才显示第三个选项；
+    // 点击后先向宿主登记本轮临时授权，再把当前请求按 allowed-once 结算，随后由宿主自动放行本轮后续请求。
+    function ApprovalTurnPanel(props) {
+      const pending = props.matched || {}
+      const sessionId = pending.sessionId || props.sessionId || ''
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState(null)
+      const [canTurnGrant, setCanTurnGrant] = React.useState(false)
+      const alive = React.useRef(true)
+
+      React.useEffect(function () {
+        alive.current = true
+        return function () { alive.current = false }
+      }, [])
+
+      React.useEffect(function () {
+        let ok = true
+        if (!sessionId) return
+        fetchTurnGrant(sessionId).then(function (data) {
+          if (!ok) return
+          // 只有本插件的 auto-approve 预设正在等待人工审批时才提供第三选项；其它审批仍只有允许一次/拒绝
+          setCanTurnGrant(Boolean(data && data.managed && data.state !== 'active'))
+        }).catch(function () {})
+        return function () { ok = false }
+      }, [sessionId])
+
+      const answer = function (action) {
+        if (busy || pending.answerable === false) return
+        setBusy(true)
+        setError(null)
+        const run = async function () {
+          if (action === 'turn') {
+            await requestTurnGrant(sessionId, 'activate')
+            try {
+              await pending.answer('allowed-once')
+            } catch (e) {
+              // 登记成功但当前请求未能结算：撤销尚未生效的授权，避免状态与界面不一致
+              try { await requestTurnGrant(sessionId, 'revoke') } catch (e2) {}
+              notifyGrantChanged()
+              throw e
+            }
+            notifyGrantChanged()
+            return
+          }
+          await pending.answer(action === 'allow' ? 'allowed-once' : 'rejected')
+        }
+        run().catch(function (e) {
+          if (!alive.current) return
+          setBusy(false)
+          setError('审批未完成：' + String((e && e.message) || e))
+        })
+      }
+
+      const keydown = function (event) {
+        const el = event.target
+        if (event.defaultPrevented) return
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+        if (event.key !== 'Enter' && event.key !== 'Escape') return
+        if (el && typeof el.closest === 'function' && el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !== null) return
+        if (event.key === 'Enter' && el && typeof el.closest === 'function' && el.closest('button, a[href], [role="button"]') !== null) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (busy) return
+        answer(event.key === 'Enter' ? 'allow' : 'reject')
+      }
+
+      const rawReason = String(pending.reason || '')
+      const parsed = rawReason.match(/escalate\s+sandbox\s+to\s+([^\s:]+):?\s*([\s\S]*)/i)
+      const modeLabel = parsed ? (parsed[1] === 'danger-full-access' ? '全权限模式（danger-full-access）' : (parsed[1] === 'workspace-write' ? '工作区写入（workspace-write）' : parsed[1])) : ''
+      const desc = parsed ? modeLabel + (parsed[2] ? '：' + parsed[2].trim() : '') : (rawReason || '操作需要人工确认。')
+
+      return React.createElement('div', { className: 'ag-approval-root', onKeyDown: keydown },
+        React.createElement('div', { className: 'ag-approval-card' },
+          React.createElement('div', { className: 'ag-approval-strip' },
+            React.createElement('span', { className: 'ag-approval-strip-dot' }, '●'),
+            '等待审批 · ' + (pending.toolName || 'tool'),
+          ),
+          React.createElement('div', { className: 'ag-approval-body', tabIndex: 0, role: 'group', 'aria-label': '审批详情' },
+            React.createElement('div', { className: 'ag-approval-headline' }, '工具 ' + (pending.toolName || '工具') + ' 请求越权执行'),
+            React.createElement('p', { className: 'ag-approval-desc' }, desc),
+            canTurnGrant
+              ? React.createElement('p', { className: 'ag-approval-note' }, '选择「本轮对话全部批准」：当前请求获批后，本轮后续越界请求将直接自动放行、不再弹窗；本轮结束或你点击“恢复逐次审批”后失效。')
+              : null,
+          ),
+          error ? React.createElement('p', { className: 'ag-approval-error' }, error) : null,
+          React.createElement('div', { className: 'ag-approval-actions' },
+            React.createElement('button', { type: 'button', className: 'ag-approval-btn ag-approval-btn-danger', disabled: busy, onClick: function () { answer('reject') } }, '拒绝'),
+            canTurnGrant
+              ? React.createElement('button', { type: 'button', className: 'ag-approval-btn ag-approval-btn-grant', disabled: busy, onClick: function () { answer('turn') } }, busy ? '处理中…' : '本轮对话全部批准')
+              : null,
+            React.createElement('button', { type: 'button', className: 'ag-approval-btn ag-approval-btn-primary', disabled: busy, onClick: function () { answer('allow') } }, '允许一次'),
+          ),
         ),
       )
     }
@@ -548,7 +740,12 @@ window.__ModuleLoader__.load({
                   if (kind === 'manual-approved') {
                     const lc = ev.learningCount !== undefined ? ev.learningCount : null
                     const th = ev.threshold || 3
-                    tagText = lc !== null ? ('人工通过 · 学习 ' + lc + '/' + th + '（满 ' + th + ' 次后精确/同类放行）') : '人工通过'
+                    if (ev.grantAction === 'approve-turn') {
+                      tagText = '人工通过 · 已选择「本轮对话全部批准」' + (lc !== null ? '（学习 ' + lc + '/' + th + '）' : '')
+                    } else {
+                      tagText = lc !== null ? ('人工通过 · 学习 ' + lc + '/' + th + '（满 ' + th + ' 次后精确/同类放行）') : '人工通过'
+                      if (ev.turnGrant) tagText += ' · 本轮全批准生效中'
+                    }
                     tagCls = 'ag-tag-warn'
                     glyphCls = 'ag-row-glyph-warn'
                     glyph = React.createElement('span', null, '✓')
@@ -983,6 +1180,19 @@ window.__ModuleLoader__.load({
               try { styleEl.parentNode.removeChild(styleEl) } catch (e) {}
             }
           }
+        })
+
+        // 人工审批卡片接管：在原生 approval panel（priority=1）之前匹配沙箱越权审批，提供第三个选项
+        slots.inject('conversation.composer', function () {
+          return slots.register({
+            name: 'conversation.composer',
+            priority: 0.5,
+            select: function (owner) {
+              const pending = owner && owner.pendingInteraction
+              if (!pending || pending.kind !== 'approval' || typeof pending.answer !== 'function') return null
+              return /escalate\s+sandbox\s+to/i.test(String(pending.reason || '')) ? pending : null
+            },
+          }, function (props) { return React.createElement(ApprovalTurnPanel, { matched: props.matched, sessionId: props.sessionId }) })
         })
 
         // ✅ 自动放行提示条：输入框上方独立行（order=30，排在 todo/goal/queue 之下，天然不重叠）

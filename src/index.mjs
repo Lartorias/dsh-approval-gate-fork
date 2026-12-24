@@ -429,6 +429,8 @@ function recordApprovalEvent(sessionId, toolName, mode, reason, justification, v
   if (o.threshold !== undefined) ev.threshold = o.threshold
   if (o.category) ev.category = o.category
   if (o.outcome !== undefined) ev.outcome = String(o.outcome)
+  if (o.turnGrant) ev.turnGrant = true
+  if (o.grantAction) ev.grantAction = String(o.grantAction)
   // path：判定路径标识（hard-category / unknown-category / deny-rule / deny / flash-failed / neutral-reject / neutral-confirm）
   if (o.path) ev.path = o.path
   try {
@@ -1052,6 +1054,52 @@ export default {
     const agentDefaultModel = ctx.get('agentDefaultModel')
     const PRESET_NAME = 'auto-approve'
 
+    // ---- “本轮对话全部批准”临时授权（仅内存，绝不跨轮/跨重启持久化）----
+    // state='arming'：客户端已选择该选项，正在等待当前这次人工审批以 allowed-once 结算；
+    // state='active'：当前请求已获批，本轮后续所有越界请求直接自动放行；turn/end 时立即删除。
+    const turnGrants = new Map()
+    const pendingHumans = new Map()
+    const GRANT_ARM_TIMEOUT_MS = 15000
+    const grantNow = (sessionId) => {
+      const g = turnGrants.get(sessionId)
+      return Boolean(g && g.state === 'active')
+    }
+    const clearTurnGrant = (sessionId, why) => {
+      const g = turnGrants.get(sessionId)
+      if (!g) return
+      turnGrants.delete(sessionId)
+      audit(`GRANT   session=${sessionId} 本轮全批准失效（${why}）`)
+    }
+    const activateArmingGrant = (sessionId) => {
+      const g = turnGrants.get(sessionId)
+      if (!g || g.state !== 'arming') return false
+      if (Date.now() - g.createdAt > GRANT_ARM_TIMEOUT_MS) {
+        turnGrants.delete(sessionId)
+        audit(`GRANT   session=${sessionId} 启用超时失效`)
+        return false
+      }
+      g.state = 'active'
+      g.activatedAt = Date.now()
+      audit(`GRANT   session=${sessionId} 已启用：本轮后续审批全部自动放行`)
+      console.log(`[${NAME}] 本轮对话全部批准已启用 session=${sessionId}`)
+      return true
+    }
+    const cancelArmingGrant = (sessionId, why) => {
+      const g = turnGrants.get(sessionId)
+      if (g && g.state === 'arming') {
+        turnGrants.delete(sessionId)
+        audit(`GRANT   session=${sessionId} 未启用（${why}）`)
+      }
+    }
+    ctx.on('session/event', (session, event) => {
+      try {
+        if (!session || !event || event.type !== 'turn/end') return
+        const sid = typeof session.id === 'string' ? session.id : ''
+        // active 与 arming 状态都在轮次结束时清理，避免新的一轮被意外授权
+        if (sid) clearTurnGrant(sid, '本轮结束')
+      } catch { /* 生命周期监听失败不应影响会话 */ }
+    })
+
     // ---- 自动放行事件 API（client 审查界面轮询；按会话过滤 + since 增量） ----
     let offEventsRoute = null
     try {
@@ -1153,6 +1201,7 @@ export default {
     let offRevertRoute = null
     let offSnapStatsRoute = null
     let offSnapClearRoute = null
+    let offTurnGrantRoute = null
 
     /** 投递消息到会话（撤销指令）；复用 workspace-panels 的 chatSend 机制 */
     const sendToSession = async (sessionId, content) => {
@@ -1347,6 +1396,58 @@ export default {
           },
         })
 
+        // ---- 本轮对话全部批准：状态查询 / 启用 / 手动恢复逐次审批 ----
+        offTurnGrantRoute = ctx.webServer.register({
+          kind: 'exact',
+          path: '/api/auto-approve/turn-grant',
+          handler: async (req, res) => {
+            try {
+              if (req.method === 'GET' || req.method === 'HEAD') {
+                const url = new URL(req.url, 'http://localhost')
+                const sessionId = url.searchParams.get('sessionId') || ''
+                const g = sessionId ? turnGrants.get(sessionId) : null
+                return send(res, 200, {
+                  ok: true,
+                  sessionId,
+                  active: Boolean(g && g.state === 'active'),
+                  state: g ? g.state : 'none',
+                  managed: Boolean(sessionId) && (pendingHumans.get(sessionId) || 0) > 0,
+                  pending: sessionId ? (pendingHumans.get(sessionId) || 0) : 0,
+                  activatedAt: g && g.activatedAt ? g.activatedAt : null,
+                })
+              }
+              if (req.method === 'POST') {
+                if (!isTrustedMutationRequest(req)) return send(res, 403, { ok: false, error: 'forbidden origin' })
+                const body = await readBody(req)
+                const sessionId = String((body && body.sessionId) || '')
+                if (!sessionId) return send(res, 400, { ok: false, error: 'sessionId 必填' })
+                const action = body.action === undefined ? 'activate' : String(body.action)
+                if (action === 'revoke') {
+                  const g = turnGrants.get(sessionId)
+                  if (g && g.state === 'active') {
+                    turnGrants.delete(sessionId)
+                    audit(`GRANT   session=${sessionId} 用户手动恢复逐次审批`)
+                    console.log(`[${NAME}] 本轮对话全部批准已由用户关闭 session=${sessionId}`)
+                  } else if (g) {
+                    cancelArmingGrant(sessionId, '用户取消')
+                  }
+                  return send(res, 200, { ok: true, sessionId, active: false, state: 'none' })
+                }
+                if (action !== 'activate') return send(res, 400, { ok: false, error: '未知 action' })
+                if ((pendingHumans.get(sessionId) || 0) <= 0) {
+                  return send(res, 409, { ok: false, error: '当前没有由自动审批插件等待中的人工审批请求，无法启用本轮全批准' })
+                }
+                turnGrants.set(sessionId, { state: 'arming', createdAt: Date.now() })
+                audit(`GRANT   session=${sessionId} 用户选择「本轮对话全部批准」（等待当前审批以允许一次结算）`)
+                return send(res, 200, { ok: true, sessionId, state: 'arming', active: false })
+              }
+              return send(res, 405, { ok: false, error: 'method not allowed' })
+            } catch (e) {
+              send(res, (e && e.statusCode) || 400, { ok: false, error: String((e && e.message) || e) })
+            }
+          },
+        })
+
         console.log(`[${NAME}] diff/撤销/快照 API 已注册`)
       } else {
         console.warn(`[${NAME}] webServer 不可用，diff/快照 API 未注册`)
@@ -1362,6 +1463,9 @@ export default {
       if (offRevertRoute) { try { offRevertRoute() } catch (e) {} }
       if (offSnapStatsRoute) { try { offSnapStatsRoute() } catch (e) {} }
       if (offSnapClearRoute) { try { offSnapClearRoute() } catch (e) {} }
+      if (offTurnGrantRoute) { try { offTurnGrantRoute() } catch (e) {} }
+      turnGrants.clear()
+      pendingHumans.clear()
     })
 
     const resolveModel = () => {
@@ -1573,22 +1677,48 @@ export default {
           ? session.cwd
           : ((session.header && typeof session.header.cwd === 'string') ? session.header.cwd : '')
 
+        // 0. 本轮对话全部批准：用户在本轮某次人工审批中选了第三个选项后，本轮后续所有越界请求直接放行
+        if (grantNow(sessionId)) {
+          audit(`ALLOW   ${toolName} mode=${mode || 'none'} (turn-grant) | ${reason.slice(0, 120)}`)
+          recordAutoAllow(sessionId, toolName, mode, reason, justification, 'turn-grant', { baseDir: sessionCwd, turnGrant: true })
+          return 'allowed-once'
+        }
+
         /** 记录等待，再交下游人工审批；下游抛错时也记录未放行终态，避免提示条永久 pending */
         const askHuman = async (sid, tName, tMode, rsn, jst, cat, why) => {
+          pendingHumans.set(sid, (pendingHumans.get(sid) || 0) + 1)
           recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-pending', { kind: 'manual-pending', category: cat || '', path: why })
+          let out
           try {
-            return await nextOnce()
+            out = await nextOnce()
           } catch (error) {
+            cancelArmingGrant(sid, '人工审批通道异常')
             recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-closed', { kind: 'manual-closed', outcome: 'unavailable', category: cat || '', path: why })
             throw error
+          } finally {
+            const left = (pendingHumans.get(sid) || 1) - 1
+            if (left <= 0) pendingHumans.delete(sid)
+            else pendingHumans.set(sid, left)
           }
+          let activatedGrant = false
+          if (out === 'allowed-once') activatedGrant = activateArmingGrant(sid)
+          else cancelArmingGrant(sid, `当前审批结果=${out == null ? 'unknown' : String(out)}`)
+          return { out, activatedGrant }
+        }
+
+        /** 人工批准的记录附加字段：是否由“本轮对话全部批准”触发/生效 */
+        const grantMeta = (sid, activatedGrant) => {
+          if (!activatedGrant && !grantNow(sid)) return {}
+          const meta = { turnGrant: true }
+          if (activatedGrant) meta.grantAction = 'approve-turn'
+          return meta
         }
 
         // 转人工统一处理：记录 pending → 交下游（web answerer）→ 记录终态事件（关闭提示条）
         const forwardToHuman = async (sid, tName, tMode, rsn, jst, cat, why) => {
-          const out = await askHuman(sid, tName, tMode, rsn, jst, cat, why)
+          const { out, activatedGrant } = await askHuman(sid, tName, tMode, rsn, jst, cat, why)
           if (out === 'allowed-once') {
-            recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-approved', { kind: 'manual-approved', category: cat || '', path: why })
+            recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-approved', { kind: 'manual-approved', category: cat || '', path: why, ...grantMeta(sid, activatedGrant) })
           } else if (out === 'rejected') {
             recordApprovalEvent(sid, tName, tMode, rsn, jst, 'manual-rejected', { kind: 'manual-rejected', category: cat || '', path: why })
           } else {
@@ -1739,16 +1869,18 @@ export default {
 
           // 指纹未命中（且无样本可验证 / 判不同类）：转人工确认
           audit(`RISKY   ${toolName} mode=${mode || 'none'} category=${cat} confirm=${confirmed + 1}/${threshold}（操作未确认过）→ 人工 outcome=? | ${reason.slice(0, 120)}`)
-          const outcome = await askHuman(sessionId, toolName, mode, reason, justification, cat, 'neutral-confirm')
+          const askResult = await askHuman(sessionId, toolName, mode, reason, justification, cat, 'neutral-confirm')
+          const outcome = askResult.out
+          const activatedGrant = askResult.activatedGrant
           audit(`OUTCOME ${key} outcome=${outcome} | ${reason.slice(0, 80)}`)
           if (outcome === 'allowed-once') {
             if (learning.enabled) {
               // 批准 → 记录本次操作样本（背景+理由哈希）；计数保持阈值位
               recordSample(key, justification)
               persistLearning()
-              recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', learningCount: confirmed, threshold, category: cat, path: 'neutral-confirm' })
+              recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', learningCount: confirmed, threshold, category: cat, path: 'neutral-confirm', ...grantMeta(sessionId, activatedGrant) })
             } else {
-              recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', category: cat, path: 'neutral-confirm' })
+              recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', category: cat, path: 'neutral-confirm', ...grantMeta(sessionId, activatedGrant) })
             }
           } else if (outcome === 'rejected') {
             addDenyRule(key, toolName, mode, cat, fingerprint)
@@ -1764,7 +1896,9 @@ export default {
 
         // 前 N 次 → 人工确认
         audit(`RISKY   ${toolName} mode=${mode || 'none'} category=${cat} confirm=${confirmed + 1}/${threshold} → 人工 outcome=? | ${reason.slice(0, 120)}`)
-        const outcome = await askHuman(sessionId, toolName, mode, reason, justification, cat, 'neutral-confirm')
+        const askResult = await askHuman(sessionId, toolName, mode, reason, justification, cat, 'neutral-confirm')
+        const outcome = askResult.out
+        const activatedGrant = askResult.activatedGrant
         audit(`OUTCOME ${key} outcome=${outcome} | ${reason.slice(0, 80)}`)
 
         if (outcome === 'allowed-once') {
@@ -1773,9 +1907,9 @@ export default {
             learning.stats[key] = confirmed + 1
             recordSample(key, justification)
             persistLearning()
-            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', learningCount: confirmed + 1, threshold, category: cat, path: 'neutral-confirm' })
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', learningCount: confirmed + 1, threshold, category: cat, path: 'neutral-confirm', ...grantMeta(sessionId, activatedGrant) })
           } else {
-            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', category: cat, path: 'neutral-confirm' })
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', category: cat, path: 'neutral-confirm', ...grantMeta(sessionId, activatedGrant) })
           }
         } else if (outcome === 'rejected') {
           // 拒绝 → 升级为永久人工规则（带精确操作哈希；无理由时拦全部同类，拒绝从严）

@@ -22,6 +22,18 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 
 > Security boundary: the Flash judge only sees the tool name, target sandbox mode, and the natural-language justification written by the agent being gated — not the actual command arguments or diff. Hard-risk categories rely on the model classifying that justification correctly and are not a deterministic barrier against malicious commands or prompt injection. Keyword deny lists and hand-written allow rules are maintained by you.
 
+## New in 0.5.0-fork.3: approve all for the rest of this turn
+
+- **Third choice**: for sandbox-escalation approval prompts handled by this plugin, the approval card offers "Reject", "Approve all for this turn", and "Allow once". The third choice appears only when this plugin (under the `auto-approve` preset) is actually waiting for a human decision; other presets never get this option.
+- **Activation**: clicking the third choice arms a temporary in-memory turn grant (`POST /api/auto-approve/turn-grant`), then settles the current request as `allowed-once`. Once the current request is allowed, the grant becomes `active`. For the rest of the turn, this plugin returns `allowed-once` before keyword deny, Flash, or hard-category checks — **every later escalation in that turn, including ones that would otherwise hit deny keywords or hard-risk categories, is auto-approved without a model call or popup**.
+- **Scope and expiry**: current turn only. The host listens to `session/event` `turn/end` and clears the grant immediately; the next turn, agent reply end, your next message, plugin reload, or DSH restart returns to per-request approval. The grant lives only in host memory: no disk file, no browser storage.
+- **Visible indication and early exit**: while active, a persistent bar above the composer reads "本轮对话：后续审批全部自动放行中（本轮结束自动失效）" with a "恢复逐次审批" button that calls `POST /api/auto-approve/turn-grant` with `action: "revoke"`.
+- **Records**:
+  - The current approval is recorded in `events.jsonl` as `kind: "manual-approved"` with `turnGrant: true` and `grantAction: "approve-turn"`; the history and notice strip show that the turn-wide option was chosen.
+  - Later auto approvals are recorded as `kind: "auto"`, `verdict: "turn-grant"`, `turnGrant: true`, labelled "自动放行 · 本轮全批准" in the history view.
+  - `audit.log` records `GRANT` arming/activation/expiry and each `ALLOW ... (turn-grant)`.
+- **Failure handling**: if the current request resolves as `rejected`, `cancelled`, or the approval channel fails after arming, the grant is not activated. Activation requires a pending approval managed by this plugin (otherwise the API returns `409`); the write route keeps the same-origin guard and nothing is persisted across restarts.
+
 ## Hardening in 0.5.0-fork.2
 
 - **Strict verdict parsing**: only final answer text is collected (`reasoning-delta` is ignored), and the whole output must be exactly `SAFE`, `RISKY:<category>`, `SAME`, or `DIFFERENT`. `UNSAFE`, `NOT SAFE`, `NOT SAME`, or uncertain prose no longer auto-approves; `finish=length` (truncation) counts as failure, and after one retry the request goes to a human.
@@ -41,10 +53,10 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 This package is not published on npm. Install the pinned release tag:
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.2
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.3
 ```
 
-Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.2` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
+Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.3` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, use the local development install until it is published.
 
 If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
 
@@ -84,7 +96,7 @@ This records a `link:` dependency in the profile, which is suitable for developm
 npm test
 ```
 
-The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains three groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), and hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination).
+The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains four groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), and the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions).
 
 ## License
 

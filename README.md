@@ -19,9 +19,22 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - 危险关键词直接转人工；普通 `workspace-write` 白名单规则直接自动放行，不调用模型。
 - 其他越界请求调用当前全局默认模型判定：`SAFE` 自动放行，硬风险类别转人工，模型超时或异常时 fail-safe 转人工。
 - 自动放行提示、审批历史视图、diff 对比、**请求 AI 恢复**（向对话发送恢复指令，由 AI 先对比快照与当前文件后再处理；不是确定性自动回滚）、规则设置页。
+- **本轮对话全部批准（v0.5.0-fork.3）**：人工审批弹窗提供「拒绝 / 本轮对话全部批准 / 允许一次」三个选项。选择后当前请求获批，本轮后续越界请求直接自动放行；本轮结束自动失效，也可在输入框上方状态条点击「恢复逐次审批」提前关闭。
 - 用户数据仍位于 `~/.dsh/auto-approve/`：`allowlist.json`、`learning.json`、`reverts.json`、`audit.log`、`events.jsonl` 与 `snapshots/`；配置写入采用原子替换并保留同名 `.bak` 上次版本。
 
 > 安全边界：Flash 判定只看到工具名、目标沙箱模式和 Agent 自己写的操作理由（justification），看不到真实命令参数或 diff。硬风险类别依赖模型对理由的正确分类，不构成对恶意命令或提示注入的确定性隔离；关键词黑名单和人工手动编写的白名单规则均由你自行维护。
+
+## 0.5.0-fork.3 新增：本轮对话全部批准
+
+- **三个选项**：插件在 `conversation.composer` 链中以 priority 0.5 接管 `escalate sandbox to ...` 类审批，显示「拒绝」「本轮对话全部批准」「允许一次」；第三个选项仅在本插件确实正在等待人工审批（`auto-approve` 预设）时出现，不会给其他预置的审批提供该选项。
+- **生效方式**：点击第三个选项时，插件先通过 `POST /api/auto-approve/turn-grant` 登记本轮临时授权（`arming`），再把当前请求以 `allowed-once` 结算；当前请求获批后授权转为 `active`。此后本插件审批瀑布在关键词黑名单/Flash/硬风险类别判断之前直接返回 `allowed-once`，**本轮后续所有越界请求（包括本应命中危险词或硬风险类别的请求）都不再调用模型、不再弹窗**。
+- **范围与失效**：仅当前这一轮任务有效。监听 DSH `session/event` 的 `turn/end` 后立即清除授权；下一轮助手回复、你发送下一条消息、插件重载或重启 DSH 后都回到逐次审批。授权只保存在宿主内存中，不写入磁盘、不写入浏览器存储。
+- **提前关闭**：输入框上方在授权生效期间持续显示状态条「本轮对话：后续审批全部自动放行中（本轮结束自动失效）」，右侧「恢复逐次审批」按钮调用 `POST /api/auto-approve/turn-grant`（`action: "revoke"`）立即失效。
+- **记录与标注**：
+  - 当前这次审批的 `events.jsonl` 记录为 `kind: "manual-approved"`，并带 `turnGrant: true`、`grantAction: "approve-turn"`；审批历史与提示条标注「已选择本轮对话全部批准」。
+  - 本轮后续自动放行的记录为 `kind: "auto"`、`verdict: "turn-grant"`、`turnGrant: true`，历史视图显示「自动放行 · 本轮全批准」。
+  - `audit.log` 依次记录 `GRANT 用户选择…`、`GRANT 已启用…`、每条 `ALLOW ... (turn-grant)`，以及 `GRANT 失效（本轮结束 / 用户手动恢复逐次审批 / 未启用…）`。
+- **边界情况**：若点击第三个选项后当前审批结果是 `rejected`、`cancelled` 或通道异常，授权不会被激活；`setup/rule` 写接口仍受同源校验，`turn-grant` 的启用需要当前会话确有本插件等待中的人工审批（否则返回 `409`）。不存在的授权不会从历史恢复。
 
 ## 0.5.0-fork.2 加固
 
@@ -42,10 +55,10 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 本包尚未发布到 npm。安装固定版本标签：
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.2
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.3
 ```
 
-把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.2` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
+把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.3` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，请先使用本地开发安装或等待发布。
 
 若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
 
@@ -87,7 +100,7 @@ dsh plugin --profile desktop add "<克隆仓库的绝对路径>"
 npm test
 ```
 
-测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含三组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）。
+测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含四组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）、本轮全批准测试（pending 前置条件、arming/激活、后续自动放行、手动恢复、拒绝不激活、`turn/end` 失效与前端接管断言）。
 
 ## License
 
