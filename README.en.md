@@ -82,7 +82,7 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 
 ### From npm (recommended)
 
-The package is published on npm as `dsh-approval-auto`. Install the exact version:
+The package name on npm is `dsh-approval-auto`. Once this version is published, install it with:
 
 ```sh
 dsh plugin --profile desktop add dsh-approval-auto@1.0.2

@@ -85,7 +85,7 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 
 ### 从 npm 安装（推荐）
 
-已发布到 npm 的包名为 `dsh-approval-auto`。安装精确版本：
+本包的 npm 包名为 `dsh-approval-auto`。若该版本已发布到 npm，可安装精确版本：
 
 ```sh
 dsh plugin --profile desktop add dsh-approval-auto@1.0.2
