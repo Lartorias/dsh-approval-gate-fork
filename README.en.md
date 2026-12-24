@@ -22,11 +22,47 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 
 ## Install
 
+### From GitHub (recommended)
+
+This package is not published on npm. Install the pinned release tag:
+
 ```sh
-dsh plugin --profile desktop add "D:\DeepSeek-Harness\workspace-01\dsh-approval-gate-fork"
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.1
 ```
 
-Remove the upstream `dsh-approval-gate` bundle first when migrating, so only one approval gate is mounted. After updating Host source, reload the plugin or restart DSH. For existing sessions switch explicitly with `/permission auto-approve`.
+Replace `desktop` with your profile name. Pinning `#v0.5.0-fork.1` selects the verified release; `main` tracks development and is not recommended as a stable install source.
+
+If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
+
+```sh
+dsh plugin --profile desktop remove dsh-approval-gate
+```
+
+The profile must contain an `auto-approve` permission preset. Existing sessions recorded as `workspace-write` must switch explicitly:
+
+```text
+/permission auto-approve
+```
+
+### Upgrade
+
+Install a newer release tag:
+
+```sh
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<new-tag>
+```
+
+Restart DSH or reload when prompted by the plugin manager. The default model used by the judge follows `agentDefaultModel.currentSelection()`, not temporary model changes within a session.
+
+### Local development install
+
+After cloning the repository, install the checkout directory directly:
+
+```sh
+dsh plugin --profile desktop add "<absolute path to your clone>"
+```
+
+This records a `link:` dependency in the profile, which is suitable for development only; keep the directory in place. Use the pinned GitHub tag above for reproducible installation.
 
 ## Test
 

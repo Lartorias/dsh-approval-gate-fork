@@ -21,23 +21,51 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - 自动放行提示、审批历史视图、diff 与撤销、规则设置页。
 - 用户数据仍位于 `~/.dsh/auto-approve/`：`allowlist.json`、`learning.json`、`audit.log`、`events.jsonl` 与 `snapshots/`。
 
-## 安装与升级
+## 安装
 
-从本地源码目录安装（包名已与上游区分）：
+### 从 GitHub 安装（推荐）
+
+本包尚未发布到 npm。安装固定版本标签：
 
 ```sh
-dsh plugin --profile desktop add "D:\DeepSeek-Harness\workspace-01\dsh-approval-gate-fork"
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v0.5.0-fork.1
 ```
 
-升级时先修改 `package.json` 的版本号并提交 Git，再重新安装该目录或按 DSH 插件升级流程加载。切换安装前应先移除旧的 `dsh-approval-gate`，避免同一审批瀑布上同时存在多个门控实现。
+把 `desktop` 换成实际使用的 profile。`#v0.5.0-fork.1` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。
 
-DSH 运行中修改 Host 源码后通常需要重新加载插件或重启；旧会话若已记录 `workspace-write`，需手动切换到「自动审批（Flash）」：
+若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
+
+```sh
+dsh plugin --profile desktop remove dsh-approval-gate
+```
+
+配置文件需包含 `auto-approve` 预设。若旧会话记录的权限仍是 `workspace-write`，需手动切换到「自动审批（Flash）」：
 
 ```text
 /permission auto-approve
 ```
 
-配置文件需包含 `auto-approve` 预设（本机 desktop profile 已配置）。插件使用的模型跟随全局默认模型 `agentDefaultModel.currentSelection()`，不跟随单次会话的临时模型切换。
+### 升级
+
+安装新的版本标签即可：
+
+```sh
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#<新标签>
+```
+
+升级后如提示需要重新加载，重启 DSH 或按插件管理器提示操作。旧会话若未采用新预设，可能需要再次执行 `/permission auto-approve`。
+
+### 本地开发安装
+
+克隆仓库后，可以直接安装克隆目录：
+
+```sh
+dsh plugin --profile desktop add "<克隆仓库的绝对路径>"
+```
+
+本地目录会以 `link:` 方式记录在 profile 中，适合开发调试；该路径不能移动或删除。对外使用和可复现安装请采用上面的 GitHub 固定标签方式。
+
+插件使用的模型跟随全局默认模型 `agentDefaultModel.currentSelection()`，不跟随单次会话的临时模型切换。
 
 ## 测试
 
