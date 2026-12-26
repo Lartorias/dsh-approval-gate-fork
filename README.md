@@ -26,19 +26,7 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 
 > 安全边界：Flash 判定只看到工具名、目标沙箱模式和 Agent 自己写的操作理由（justification），看不到真实命令参数或 diff。硬风险类别依赖模型对理由的正确分类，不构成对恶意命令或提示注入的确定性隔离；关键词黑名单和人工手动编写的白名单规则均由你自行维护。
 
-## 1.0.1：插件更名为 dsh-approval-auto
-
-- 包名、Host 名称、Client 模块 ID、bundle 行 id/name、客户端 slot id、样式标记与日志前缀统一改为 **`dsh-approval-auto`**；版本号从 `0.5.0-fork.6` 改为 **`1.0.1`**。
-- GitHub 仓库地址仍为 `Lartorias/dsh-approval-gate-fork`（本次仅改包名与版本号），发布标签改为 `v1.0.1`。
-- 用户数据目录保持 `~/.dsh/auto-approve/` 不变，旧的白名单、学习状态、审计与审批事件继续可用；`auto-approve` 权限预设名不变。
-- 桌面 profile 中旧的 `dsh-approval-gate-fork` link 依赖与 bundle 选择需迁移为 `dsh-approval-auto`（已在本机完成；其他机器请先移除旧包名再安装新包）。
-
-## 1.0.2：判定模型增加推理档位
-
-- 设置页「判定模型」旁新增「推理档位」下拉框：默认是 **跟随模型默认档位**（若模型目录公布了 `defaultEffort` 会一并显示），其余选项来自当前所选模型在模型目录中公布的 `reasoning.efforts`（如 `off / low / medium / high / max`）；切换模型时下拉会自动重置为跟随模型默认。
-- 模型与档位通过 `judgeSelection` 一次整体校验并原子写入 `allowlist.json`：`judgeModel` 与 `judgeReasoningEffort`（`null` 表示跟随模型默认）。对此前已保存的显式档位，若改用不支持该档位的模型（通过旧 `judgeModel` 接口或历史配置），服务端会自动重置为 `null` 并在响应中标记 `reasoningEffortReset`。
-- 判定请求会显式传入 `reasoningEffort`；未选择档位时省略该字段，由 DSH 使用所选模型的 `defaultEffort`（或适配器的默认行为）；选择显式非 `off` 思考档位时不再固定 `maxTokens: 256`，由 DSH/适配器默认输出上限同时容纳思考与结论；`off` 或未选择档位仍保留 256 的判定输出上限。若模型仍因长度截断返回 `finish=length`，继续按失败重试一次并转人工。
-- `GET /api/auto-approve/models` 的每个模型现在带上 `reasoning: { efforts, defaultEffort }`（仅模型公布了档位元数据时存在）；没有公布档位的模型只提供「跟随模型默认档位」。
+> 版本记录按发布时间从新到旧排列（最新在上）。
 
 ## 1.0.3：适配 DSH 0.4.0-alpha.2 并记录其它权限预设下的审批
 
@@ -49,10 +37,27 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - 修复 dispose 清理误删：当 profile 的 `permission` 条目里 `defaultPreset` 指向 `auto-approve` 时，不再移除该条目里的 `auto-approve` 预设（否则 DSH 会报 `unknown preset "auto-approve"`，`permissionPresets` 服务加载失败，插件重新加载后停在 `pending`）。这类条目视为有效配置保留不动。
 - 注意：`danger-full-access` 这类 `approval: never` 的预设下不会产生审批请求，因此也不会产生审批记录；这是正常现象。
 
+## 1.0.2：判定模型增加推理档位
+
+- 设置页「判定模型」旁新增「推理档位」下拉框：默认是 **跟随模型默认档位**（若模型目录公布了 `defaultEffort` 会一并显示），其余选项来自当前所选模型在模型目录中公布的 `reasoning.efforts`（如 `off / low / medium / high / max`）；切换模型时下拉会自动重置为跟随模型默认。
+- 模型与档位通过 `judgeSelection` 一次整体校验并原子写入 `allowlist.json`：`judgeModel` 与 `judgeReasoningEffort`（`null` 表示跟随模型默认）。对此前已保存的显式档位，若改用不支持该档位的模型（通过旧 `judgeModel` 接口或历史配置），服务端会自动重置为 `null` 并在响应中标记 `reasoningEffortReset`。
+- 判定请求会显式传入 `reasoningEffort`；未选择档位时省略该字段，由 DSH 使用所选模型的 `defaultEffort`（或适配器的默认行为）；选择显式非 `off` 思考档位时不再固定 `maxTokens: 256`，由 DSH/适配器默认输出上限同时容纳思考与结论；`off` 或未选择档位仍保留 256 的判定输出上限。若模型仍因长度截断返回 `finish=length`，继续按失败重试一次并转人工。
+- `GET /api/auto-approve/models` 的每个模型现在带上 `reasoning: { efforts, defaultEffort }`（仅模型公布了档位元数据时存在）；没有公布档位的模型只提供「跟随模型默认档位」。
+
+## 1.0.1：插件更名为 dsh-approval-auto
+
+- 包名、Host 名称、Client 模块 ID、bundle 行 id/name、客户端 slot id、样式标记与日志前缀统一改为 **`dsh-approval-auto`**；版本号从 `0.5.0-fork.6` 改为 **`1.0.1`**。
+- GitHub 仓库地址仍为 `Lartorias/dsh-approval-gate-fork`（本次仅改包名与版本号），发布标签改为 `v1.0.1`。
+- 用户数据目录保持 `~/.dsh/auto-approve/` 不变，旧的白名单、学习状态、审计与审批事件继续可用；`auto-approve` 权限预设名不变。
+- 桌面 profile 中旧的 `dsh-approval-gate-fork` link 依赖与 bundle 选择需迁移为 `dsh-approval-auto`（已在本机完成；其他机器请先移除旧包名再安装新包）。
+
+## 0.5.0-fork.6：模型目录改用宿主 modelController.catalog
+
+- 模型目录优先读取宿主 `modelController.catalog()`（与 DSH 自身模型选择器同一份目录投影，自动过滤空分组并带失败项），不可用时回退到 `llm.listProviders()` + `llm.listModels()`；设置页增加「刷新模型目录」按钮并显示目录读取失败原因。本地 `link:` 源码更新后，宿主代码需一次插件重新加载/重组或重启 DSH 才会生效；客户端下拉框随之重新读取。
+
 ## 0.5.0-fork.5 新增：判定模型可选
 
 - 设置页新增「判定模型」下拉框：默认选项 **跟随全局默认模型**（显示当前全局默认的 `provider / model`），其余选项按已注册提供方分组列出 `ctx.llm.listProviders()` + `ctx.llm.listModels(provider)` 当前公布的模型。
-- `0.5.0-fork.6`：模型目录优先读取宿主 `modelController.catalog()`（与 DSH 自身模型选择器同一份目录投影，自动过滤空分组并带失败项），不可用时回退到 `llm.listProviders()` + `llm.listModels()`；设置页增加「刷新模型目录」按钮并显示目录读取失败原因。本地 `link:` 源码更新后，宿主代码需一次插件重新加载/重组或重启 DSH 才会生效；客户端下拉框随之重新读取。
 - 选择并保存后写入 `~/.dsh/auto-approve/allowlist.json` 的 `judgeModel: { provider, model }`；设为跟随全局默认时写回 `null`。修改热更新，仅影响之后的自动审批判定（Flash 风险判定与同类验证），**不会修改你的对话默认模型，也不影响已有会话当前使用的模型**。
 - 保存时校验所选模型确实存在于当前模型目录中；未知提供方、目录外模型、加载失败的提供方模型会被拒绝，不会写入配置。部分提供方目录读取失败不影响其他提供方；模型目录接口为 `GET /api/auto-approve/models`。
 - 如果所选模型随后不可用或调用失败，判定仍按原有 fail-safe 重试一次后转人工，不会因此自动放行。清空选择或选「跟随全局默认模型」即可恢复原行为。

@@ -24,19 +24,7 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 
 > Security boundary: the Flash judge only sees the tool name, target sandbox mode, and the natural-language justification written by the agent being gated — not the actual command arguments or diff. Hard-risk categories rely on the model classifying that justification correctly and are not a deterministic barrier against malicious commands or prompt injection. Keyword deny lists and hand-written allow rules are maintained by you.
 
-## 1.0.1: renamed to dsh-approval-auto
-
-- Package name, Host name, Client module ID, bundle row id/name, client slot ids, style marker, and log prefix are now **`dsh-approval-auto`**; version is **`1.0.1`** (previous `0.5.0-fork.6`).
-- The GitHub repository URL remains `Lartorias/dsh-approval-gate-fork` (only package name and version changed); the release tag is `v1.0.1`.
-- User data stays under `~/.dsh/auto-approve/` — existing allowlists, learning state, audit logs, and approval events remain usable; the `auto-approve` permission preset name is unchanged.
-- The desktop profile's old `dsh-approval-gate-fork` link dependency and bundle selection must migrate to `dsh-approval-auto` (done on this machine; on other machines remove the old package name before installing the new one).
-
-## 1.0.2: reasoning-effort selection for the judge model
-
-- Settings adds a **Reasoning effort** dropdown next to **Judge model**. Its default is **Follow model default** (showing `defaultEffort` when the catalog advertises one); the remaining choices come from the selected model's advertised `reasoning.efforts` (`off / low / medium / high / max`, etc.). Changing the model resets the effort to follow-model-default.
-- Model and effort are validated together through `judgeSelection` and written atomically to `allowlist.json` as `judgeModel` + `judgeReasoningEffort` (`null` = follow the model default). If an existing explicit effort is not supported by a model selected later (including through the legacy `judgeModel` op), the server resets it to `null` and reports `reasoningEffortReset: true`.
-- Judge requests pass `reasoningEffort` when explicitly set; when unset the field is omitted so DSH applies the model's `defaultEffort` (or the adapter default). Explicit non-`off` thinking tiers no longer force `maxTokens: 256`; the DSH/model output cap is used so the reasoning and final verdict fit. `off` or unset keeps the 256-token judge output cap. A `finish=length` truncation still counts as failure: one retry, then human fallback.
-- Each model in `GET /api/auto-approve/models` now carries `reasoning: { efforts, defaultEffort }` when advertised; models without such metadata only offer **Follow model default**.
+> Release notes are ordered from newest to oldest, with the latest release at the top.
 
 ## 1.0.3: DSH 0.4.0-alpha.2 compatibility and approval history across presets
 
@@ -47,10 +35,27 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 - Fixed dispose-time cleanup removing a live preset: when a profile `permission` entry has `defaultPreset` pointing at `auto-approve`, the entry's `auto-approve` preset is no longer removed. Otherwise DSH fails with `unknown preset "auto-approve"`, the `permissionPresets` service fails to load, and the plugin can stay `pending` after a reload. Such an entry is treated as a valid configuration and left untouched.
 - Note: presets such as `danger-full-access` with `approval: never` produce no approval request and therefore no approval record; this is expected.
 
+## 1.0.2: reasoning-effort selection for the judge model
+
+- Settings adds a **Reasoning effort** dropdown next to **Judge model**. Its default is **Follow model default** (showing `defaultEffort` when the catalog advertises one); the remaining choices come from the selected model's advertised `reasoning.efforts` (`off / low / medium / high / max`, etc.). Changing the model resets the effort to follow-model-default.
+- Model and effort are validated together through `judgeSelection` and written atomically to `allowlist.json` as `judgeModel` + `judgeReasoningEffort` (`null` = follow the model default). If an existing explicit effort is not supported by a model selected later (including through the legacy `judgeModel` op), the server resets it to `null` and reports `reasoningEffortReset: true`.
+- Judge requests pass `reasoningEffort` when explicitly set; when unset the field is omitted so DSH applies the model's `defaultEffort` (or the adapter default). Explicit non-`off` thinking tiers no longer force `maxTokens: 256`; the DSH/model output cap is used so the reasoning and final verdict fit. `off` or unset keeps the 256-token judge output cap. A `finish=length` truncation still counts as failure: one retry, then human fallback.
+- Each model in `GET /api/auto-approve/models` now carries `reasoning: { efforts, defaultEffort }` when advertised; models without such metadata only offer **Follow model default**.
+
+## 1.0.1: renamed to dsh-approval-auto
+
+- Package name, Host name, Client module ID, bundle row id/name, client slot ids, style marker, and log prefix are now **`dsh-approval-auto`**; version is **`1.0.1`** (previous `0.5.0-fork.6`).
+- The GitHub repository URL remains `Lartorias/dsh-approval-gate-fork` (only package name and version changed); the release tag is `v1.0.1`.
+- User data stays under `~/.dsh/auto-approve/` — existing allowlists, learning state, audit logs, and approval events remain usable; the `auto-approve` permission preset name is unchanged.
+- The desktop profile's old `dsh-approval-gate-fork` link dependency and bundle selection must migrate to `dsh-approval-auto` (done on this machine; on other machines remove the old package name before installing the new one).
+
+## 0.5.0-fork.6: host modelController.catalog for the model list
+
+- The catalog now prefers the host's `modelController.catalog()` (the same provider-grouped projection used by DSH's own model selector, filtering empty groups and carrying failure entries), falling back to `llm.listProviders()` + `llm.listModels()`. Settings adds a **Refresh model catalog** button and shows the concrete load error. After updating a local `link:` checkout, host code becomes active after one plugin reload/recomposition or a DSH restart; the client dropdown then refetches.
+
 ## New in 0.5.0-fork.5: selectable judge model
 
 - Settings adds a **Judge model** dropdown. The default choice is **Follow global default model** (showing the current global `provider / model`); other choices are grouped by registered provider from the models currently advertised by `ctx.llm.listProviders()` + `ctx.llm.listModels(provider)`.
-- `0.5.0-fork.6`: the catalog now prefers the host's `modelController.catalog()` (the same provider-grouped projection used by DSH's own model selector, filtering empty groups and carrying failure entries), falling back to `llm.listProviders()` + `llm.listModels()`. Settings adds a **Refresh model catalog** button and shows the concrete load error. After updating a local `link:` checkout, host code becomes active after one plugin reload/recomposition or a DSH restart; the client dropdown then refetches.
 - Saving persists `judgeModel: { provider, model }` in `~/.dsh/auto-approve/allowlist.json`; choosing follow-global writes `null`. The change is hot-reloaded and affects only later auto-approval judgments (Flash risk judgment and similarity verification) — **it does not change your conversation default model or the model an existing session is using**.
 - Saving validates that the model exists in the current catalog: unknown providers, unlisted models, and providers whose catalog failed to load are rejected without writing the config. One failing provider does not break the rest of the catalog; the catalog endpoint is `GET /api/auto-approve/models`.
 - If the selected model later becomes unavailable or a call fails, the existing fail-safe behavior applies: one retry, then fall back to a human instead of auto-approving. Choose follow-global (or reset to `null`) to restore the original behavior.
