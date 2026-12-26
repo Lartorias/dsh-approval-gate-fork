@@ -6,6 +6,10 @@
 
 > Release notes are ordered from newest to oldest, with the latest release at the top.
 
+## Unreleased (main)
+
+- Added supported DSH version information: a new "Supported DSH versions" section in README, `engines.dsh: ^0.4.0-alpha.2` in `package.json`, and a regression assertion for it.
+
 ## 1.0.3: DSH 0.4.0-alpha.2 compatibility and approval history across presets
 
 - **DSH 0.4.0-alpha.2 compatibility**: both Host and Client `inject` lists moved from the removed `timer` key to `std:timer`. Before this fix the host plugin stayed `pending` because its dependency was unsatisfied and the client plugin never activated, so the Approval history tab, notice strip, and auto-approve Settings section all disappeared.

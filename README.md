@@ -15,6 +15,16 @@ DeepSeek Harness（DSH）的自动审批插件：在审批瀑布中预判风险�
 - npm 包名与插件标识为 `dsh-approval-auto`；GitHub 仓库名沿用 `Lartorias/dsh-approval-gate-fork`。
 - 用户数据目录保持 `~/.dsh/auto-approve/`，权限预设名保持 `auto-approve`，旧数据可继续使用。
 
+## 支持的 DSH 版本
+
+| 插件版本 | 支持的 DSH 版本 | 说明 |
+| --- | --- | --- |
+| 1.0.3 | 0.4.0-alpha.2 | 当前版本；适配 `timer` → `std:timer` 服务键迁移与其它权限预设下的审批记录；已在 DSH 0.4.0-alpha.2 实测 |
+| 1.0.2 及以前（自 0.5.0-fork.1） | 0.4.0-alpha.1 | 使用旧的 `timer` 注入；在 DSH 0.4.0-alpha.2 上不会激活，请升级到 1.0.3 |
+
+- 仓库 `package.json` 已声明 `engines.dsh: ^0.4.0-alpha.2`（SemVer 范围覆盖 `0.4.0-alpha.2` 及后续 `0.4.x`，低于 `0.5.0`），DSH 会在加载插件前按此校验。该声明随 `main` 分支生效，并将在下一次 npm 发布时一同打包。
+- 除 `0.4.0-alpha.2` 外，其它 `0.4.x` 版本尚未逐一实测；更早的 DSH 版本未验证。升级 DSH 后若插件未激活，请先对照本表。
+
 ## 功能
 
 ### 自动审批

@@ -32,6 +32,9 @@
     "自动审批"
   ],
   "license": "MIT",
+  "engines": {
+    "dsh": "^0.4.0-alpha.2"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lartorias/dsh-approval-gate-fork.git"

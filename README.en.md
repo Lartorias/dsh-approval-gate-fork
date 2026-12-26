@@ -15,6 +15,16 @@ Auto-approval plugin for DeepSeek Harness (DSH): it judges risk in the approval 
 - npm package / plugin identifier: `dsh-approval-auto`; GitHub repository remains `Lartorias/dsh-approval-gate-fork`.
 - User data remains under `~/.dsh/auto-approve/`, and the permission preset name remains `auto-approve`; existing data stays usable.
 
+## Supported DSH versions
+
+| Plugin version | Supported DSH version | Notes |
+| --- | --- | --- |
+| 1.0.3 | 0.4.0-alpha.2 | Current release; adapts the `timer` → `std:timer` service-key migration and records manual approvals under other permission presets; verified on DSH 0.4.0-alpha.2 |
+| 1.0.2 and earlier (since 0.5.0-fork.1) | 0.4.0-alpha.1 | Injects the old `timer` service; does not activate on DSH 0.4.0-alpha.2 — upgrade to 1.0.3 |
+
+- The repository's `package.json` declares `engines.dsh: ^0.4.0-alpha.2` (a SemVer range covering `0.4.0-alpha.2` and later `0.4.x` releases below `0.5.0`), which DSH checks before loading the plugin. This declaration applies to the `main` branch and will ship with the next npm release.
+- DSH versions other than `0.4.0-alpha.2` have not been individually tested yet; earlier DSH versions are unverified. If the plugin is inactive after a DSH upgrade, check this table first.
+
 ## Features
 
 ### Auto-approval
