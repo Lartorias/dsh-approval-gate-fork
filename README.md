@@ -19,6 +19,7 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - 危险关键词直接转人工；普通 `workspace-write` 白名单规则直接自动放行，不调用模型。
 - 其他越界请求调用当前全局默认模型判定：`SAFE` 自动放行，硬风险类别转人工，模型超时或异常时 fail-safe 转人工。
 - 自动放行提示、审批历史视图、diff 对比、**请求 AI 恢复**（向对话发送恢复指令，由 AI 先对比快照与当前文件后再处理；不是确定性自动回滚）、规则设置页。
+- **审批记录不限自动审批**（v1.0.3）：即使会话选的是只读、工作区写入等其它权限预设，本插件也会旁路记录原生人工审批的等待、通过、拒绝或未放行结果，可在「审批记录」页签查看。
 - **本轮对话全部批准（v0.5.0-fork.3）**：人工审批弹窗提供「拒绝 / 本轮对话全部批准 / 允许一次」三个选项。选择后当前请求获批，本轮后续越界请求直接自动放行；本轮结束自动失效，也可在输入框上方状态条点击「恢复逐次审批」提前关闭。
 - **判定模型可选（v0.5.0-fork.5）**：设置页「自动审批 → 判定模型」可跟随全局默认模型，或从当前已注册的模型目录中按提供方选择一个模型，仅用于自动审批的风险判定与同类验证。
 - 用户数据仍位于 `~/.dsh/auto-approve/`：`allowlist.json`、`learning.json`、`reverts.json`、`audit.log`、`events.jsonl` 与 `snapshots/`；配置写入采用原子替换并保留同名 `.bak` 上次版本。
@@ -38,6 +39,15 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 - 模型与档位通过 `judgeSelection` 一次整体校验并原子写入 `allowlist.json`：`judgeModel` 与 `judgeReasoningEffort`（`null` 表示跟随模型默认）。对此前已保存的显式档位，若改用不支持该档位的模型（通过旧 `judgeModel` 接口或历史配置），服务端会自动重置为 `null` 并在响应中标记 `reasoningEffortReset`。
 - 判定请求会显式传入 `reasoningEffort`；未选择档位时省略该字段，由 DSH 使用所选模型的 `defaultEffort`（或适配器的默认行为）；选择显式非 `off` 思考档位时不再固定 `maxTokens: 256`，由 DSH/适配器默认输出上限同时容纳思考与结论；`off` 或未选择档位仍保留 256 的判定输出上限。若模型仍因长度截断返回 `finish=length`，继续按失败重试一次并转人工。
 - `GET /api/auto-approve/models` 的每个模型现在带上 `reasoning: { efforts, defaultEffort }`（仅模型公布了档位元数据时存在）；没有公布档位的模型只提供「跟随模型默认档位」。
+
+## 1.0.3：适配 DSH 0.4.0-alpha.2 并记录其它权限预设下的审批
+
+- **兼容 DSH 0.4.0-alpha.2**：Host 与 Client 的 `inject` 都从已移除的 `timer` 键迁移到 `std:timer`。修复前宿主插件因依赖不满足停留在 `pending`，客户端插件也不激活，所以「审批记录」页签、自动放行提示条和「自动审批」设置页全部消失。
+- **手工审批记录不再只覆盖 `auto-approve`（Flash）预设**：当会话使用其它权限预设（如只读、工作区写入）时，本插件只旁路观察原生审批瀑布的最终结果并写入审批记录（等待 → 人工通过 / 人工拒绝 / 未放行）；不会调用判定模型、不会改变审批结果、不会启用「本轮对话全部批准」，也不计入学习次数。
+- 非自动审批事件新增 `preset`（当前权限预设名）与 `path: "preset:<name>"` 字段，仍按会话过滤，原有 `events.jsonl` 历史事件保持兼容。审批页标题改为「审批记录」。
+- 若审批请求只有本地化的 `displayReason` 而没有 `reason`，记录和判定用到的文案会回退到 `displayReason`（优先中文）。
+- 修复 dispose 清理误删：当 profile 的 `permission` 条目里 `defaultPreset` 指向 `auto-approve` 时，不再移除该条目里的 `auto-approve` 预设（否则 DSH 会报 `unknown preset "auto-approve"`，`permissionPresets` 服务加载失败，插件重新加载后停在 `pending`）。这类条目视为有效配置保留不动。
+- 注意：`danger-full-access` 这类 `approval: never` 的预设下不会产生审批请求，因此也不会产生审批记录；这是正常现象。
 
 ## 0.5.0-fork.5 新增：判定模型可选
 
@@ -88,20 +98,20 @@ DeepSeek Harness 自动审批门控的**个人维护分支**。基于 `moon09300
 本包的 npm 包名为 `dsh-approval-auto`。若该版本已发布到 npm，可安装精确版本：
 
 ```sh
-dsh plugin --profile desktop add dsh-approval-auto@1.0.2
+dsh plugin --profile desktop add dsh-approval-auto@1.0.3
 ```
 
-把 `desktop` 换成实际使用的 profile。省略 `@1.0.2` 会安装 registry 上的 `latest` 版本；对外复现环境建议锁定精确版本。
+把 `desktop` 换成实际使用的 profile。省略 `@1.0.3` 会安装 registry 上的 `latest` 版本；对外复现环境建议锁定精确版本。
 
 ### 从 GitHub 安装（备选）
 
 也可以直接安装固定版本标签：
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.2
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.3
 ```
 
-`#v1.0.2` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，该命令不可用；此时请使用 npm 安装或本地开发安装。
+`#v1.0.3` 用于锁定已验证版本；`main` 分支跟随开发，不建议直接作为稳定版本的安装来源。若目标标签尚未推送到 GitHub，该命令不可用；此时请使用 npm 安装或本地开发安装。
 
 若此前安装过上游 `dsh-approval-gate`，先移除旧包，避免同一审批瀑布上同时存在多个门控实现：
 
@@ -145,7 +155,7 @@ dsh plugin --profile desktop add "<克隆仓库的绝对路径>"
 npm test
 ```
 
-测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含七组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）、本轮全批准测试（pending 前置条件、arming/激活、后续自动放行、手动恢复、拒绝不激活、`turn/end` 失效与前端接管断言）、干净退出测试（bundle 层提供预设、运行时不写 profile、旧块整条/仅预设/自定义保留/CRLF/卸载清理与备份）、模型选择测试（模型目录接口、按提供方分组、保存校验、实际判定请求切换、恢复跟随全局默认、无关规则写入保留选择）、推理档位测试（模型档位元数据、模型+档位原子保存与校验、请求 `reasoningEffort`/输出上限行为、切换模型重置不支持档位）。
+测试使用临时 `DSH_HOME` 与模拟 Cordis 上下文，不访问真实模型、不改动本机审批数据。包含八组：原有 6 项回归、配置损坏/备份恢复（4 种场景）、加固测试（严格解析反例、推理与截断、Windows 中文路径、规则护栏、哈希学习、恢复幂等与并发、事件分页）、本轮全批准测试（pending 前置条件、arming/激活、后续自动放行、手动恢复、拒绝不激活、`turn/end` 失效与前端接管断言）、干净退出测试（bundle 层提供预设、运行时不写 profile、旧块整条/仅预设/自定义保留/CRLF/卸载清理与备份）、模型选择测试（模型目录接口、按提供方分组、保存校验、实际判定请求切换、恢复跟随全局默认、无关规则写入保留选择）、推理档位测试（模型档位元数据、模型+档位原子保存与校验、请求 `reasoningEffort`/输出上限行为、切换模型重置不支持档位）、全部审批记录测试（`std:timer` 兼容注入、非自动审批预设下允许/拒绝/取消/不可用/下游异常/仅本地化文案/预设读取失败/已中止，自动审批回归，事件 API 可见性）。
 
 ## License
 

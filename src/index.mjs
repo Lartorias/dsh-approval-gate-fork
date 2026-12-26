@@ -317,6 +317,14 @@ function removeLegacyAutoApproveBlock(text) {
   if (keys.length !== expectedKeys.length || expectedKeys.some((k) => fields[k] !== LEGACY_AUTO_PRESET[k])) {
     return { changed: false, text: raw, removedEntry: false, reason: 'preset-customized' }
   }
+  // 若同一 permission 条目的 defaultPreset 指向 auto-approve，移除该预设会让整个 permission 行变成
+  // `unknown preset "auto-approve"` 而加载失败（导致注入 permissionPresets 的插件全部 pending）。
+  // 这种条目已被写入默认预设选择，视为有效配置而非旧版残留，不做清理。
+  for (let i = entryStart + 1; i < entryEnd; i++) {
+    if (/^\s+defaultPreset:\s*['"]?auto-approve['"]?\s*(?:#.*)?$/.test(lines[i])) {
+      return { changed: false, text: raw, removedEntry: false, reason: 'default-preset-references-auto-approve' }
+    }
+  }
   lines.splice(presetIdx, presetEnd - presetIdx)
   changed = true
   const entryEndAfter = entryEnd - (presetEnd - presetIdx)
@@ -506,6 +514,8 @@ function recordApprovalEvent(sessionId, toolName, mode, reason, justification, v
   if (o.grantAction) ev.grantAction = String(o.grantAction)
   // path：判定路径标识（hard-category / unknown-category / deny-rule / deny / flash-failed / neutral-reject / neutral-confirm）
   if (o.path) ev.path = o.path
+  // preset：非 auto-approve 预设下旁路记录时保存当时生效的权限预设名
+  if (o.preset) ev.preset = String(o.preset)
   try {
     ensureDataDir()
     appendFileSync(EVENTS_PATH, JSON.stringify(ev) + '\n', 'utf8')
@@ -1122,7 +1132,9 @@ function learnKey(toolName, mode, category) {
 
 export default {
   name: NAME,
-  inject: ['llm', 'approval', 'permissionPresets', 'agentDefaultModel', 'timer', 'webServer'],
+  // DSH 0.4.0-alpha.2 起 timer 服务键迁移为 std:timer；旧键 'timer' 会导致插件不再激活。
+  // ctx.timeout()/ctx.interval() 等混入 helper 仍在 ctx 上，但调用插件必须注入 std:timer。
+  inject: ['llm', 'approval', 'permissionPresets', 'agentDefaultModel', 'std:timer', 'webServer'],
   apply(ctx) {
     const llm = ctx.llm
     const permissionPresets = ctx.permissionPresets
@@ -1994,19 +2006,48 @@ export default {
         const session = req.agent && req.agent.session
         if (!session) return await nextOnce()
         let preset
+        let presetLookupFailed = false
         try {
           preset = permissionPresets.current(session)
         } catch (error) {
+          presetLookupFailed = true
           console.error(`[${NAME}] permissionPresets.current failed`, error)
-          return await nextOnce()
         }
-        if (preset !== PRESET_NAME) return await nextOnce()
-        if (isAborted()) return await nextOnce()
-
         const toolName = String(req.toolName || 'unknown')
-        const reason = String(req.reason || '')
+        // 非沙箱越权审批（内置人工审批卡）可能只有本地化的 displayReason 而没有 reason
+        const displayReason = req.displayReason && typeof req.displayReason === 'object'
+          ? String(req.displayReason['zh-CN'] || req.displayReason.zh || req.displayReason.en || '')
+          : ''
+        const reason = String(req.reason || displayReason || '')
         const { mode, justification } = parseReason(reason)
         const sessionId = typeof session.id === 'string' ? session.id : ''
+
+        // 非自动审批预设：仅旁路观察下游审批结果并写入审批记录，不改变审批行为。
+        // 不登记 pendingHumans：该表仅表示本插件 auto-approve 预设下等待人工的请求，
+        // 避免把“本轮对话全部批准”暴露给其它权限预设。
+        if (preset !== PRESET_NAME) {
+          const observedPreset = presetLookupFailed ? 'unknown' : String(preset || 'default')
+          const meta = { path: `preset:${observedPreset}`, preset: observedPreset }
+          if (isAborted()) return await nextOnce()
+          recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-pending', { kind: 'manual-pending', ...meta })
+          let out
+          try {
+            out = await nextOnce()
+          } catch (error) {
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-closed', { kind: 'manual-closed', outcome: 'unavailable', ...meta })
+            throw error
+          }
+          if (out === 'allowed-once') {
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-approved', { kind: 'manual-approved', ...meta })
+          } else if (out === 'rejected') {
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-rejected', { kind: 'manual-rejected', ...meta })
+          } else {
+            recordApprovalEvent(sessionId, toolName, mode, reason, justification, 'manual-closed', { kind: 'manual-closed', outcome: out == null ? 'unknown' : String(out), ...meta })
+          }
+          return out
+        }
+        if (isAborted()) return await nextOnce()
+
         // 会话工作目录：相对路径快照解析的基准（DSH SessionHeader.cwd）
         const sessionCwd = (typeof session.cwd === 'string' && session.cwd)
           ? session.cwd

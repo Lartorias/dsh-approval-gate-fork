@@ -18,7 +18,7 @@ writeFileSync(join(process.env.DSH_PROFILE_DIR, 'cordis.patch.yml'), '[]\n', 'ut
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 assert.equal(manifest.name, 'dsh-approval-auto')
-assert.equal(manifest.version, '1.0.2')
+assert.equal(manifest.version, '1.0.3')
 assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
 const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
 assert.match(patch, /id:\s*dsh-approval-auto/)
@@ -147,15 +147,22 @@ assert.equal(llmRequests.length, llmCallsBeforeDeny, 'deny layer must run before
 assert.equal(events().at(-1).kind, 'manual-rejected')
 assert.match(audit(), /DENY\s+run_command/)
 
-// 5. Other permission presets are left to the native approval path with no phantom audit records.
+// 5. Other permission presets are left to the native approval path (no flash/auto decision),
+//    but their manual approval outcome is still recorded for the history page.
 currentPreset = 'workspace-write'
 nextOutcome = 'allowed-once'
 nextCalls = 0
 const before = events().length
+const llmBeforeOther = llmRequests.length
 out = await approvalHandler(req('write_file', 'workspace-write', 'ordinary request under native workspace-write'), next)
 assert.equal(out, 'allowed-once')
 assert.equal(nextCalls, 1)
-assert.equal(events().length, before)
+assert.equal(llmRequests.length, llmBeforeOther, 'other presets must not invoke the flash judge')
+assert.equal(events().length, before + 2)
+assert.equal(events().at(-2).kind, 'manual-pending')
+assert.equal(events().at(-1).kind, 'manual-approved')
+assert.equal(events().at(-1).path, 'preset:workspace-write')
+assert.equal(events().at(-1).preset, 'workspace-write')
 
 // 6. Setup state reads the live permission catalog; the setup API never writes the profile file anymore.
 const setupRoute = routes.get('/api/auto-approve/setup')

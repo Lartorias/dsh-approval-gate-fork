@@ -204,12 +204,16 @@ assert.equal(out, 'allowed-once')
 assert.equal(nextCalls, callsBefore)
 assert.equal(events().at(-1).verdict, 'turn-grant')
 
-// non-auto-approve preset must never use the grant: plugin delegates without recording auto events
+// non-auto-approve preset must never use the grant: plugin delegates and only records the manual outcome
 currentPreset = 'workspace-write'
 nextOutcome = 'rejected'; nextCalls = 0
 const eventsBefore = events().length
 out = await approvalHandler(req('write_file', 'danger-full-access', 'outside native preset'), next)
-assert.equal(out, 'rejected'); assert.equal(nextCalls, 1); assert.equal(events().length, eventsBefore)
+assert.equal(out, 'rejected'); assert.equal(nextCalls, 1); assert.equal(events().length, eventsBefore + 2)
+assert.equal(events().at(-2).kind, 'manual-pending')
+assert.equal(events().at(-1).kind, 'manual-rejected')
+assert.equal(events().at(-1).path, 'preset:workspace-write')
+assert.notEqual(events().at(-1).verdict, 'turn-grant')
 currentPreset = 'auto-approve'
 
 // ── 4. Manual revoke restores per-request approval ──

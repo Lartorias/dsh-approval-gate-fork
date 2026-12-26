@@ -18,6 +18,8 @@ Personal maintenance fork of the DeepSeek Harness auto-approval gate, based on `
 
 Dangerous keywords go straight to a human; normal `workspace-write` whitelist rules auto-approve without calling a model. Other escalation requests are judged by the current global default model: `SAFE` auto-approves, hard-risk categories go to a human, and timeout or failure falls back to a human.
 
+Approval history is not limited to the auto-approve preset (v1.0.3): when a session uses other permission presets such as read-only or workspace-write, the plugin still observes the native human approval waterfall and records pending, approved, rejected, or closed outcomes for the **Approval history** view.
+
 User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json`, `reverts.json`, `audit.log`, `events.jsonl`, `snapshots/`). Config writes use atomic replace and keep the previous version as `<file>.bak`.
 
 > Security boundary: the Flash judge only sees the tool name, target sandbox mode, and the natural-language justification written by the agent being gated — not the actual command arguments or diff. Hard-risk categories rely on the model classifying that justification correctly and are not a deterministic barrier against malicious commands or prompt injection. Keyword deny lists and hand-written allow rules are maintained by you.
@@ -35,6 +37,15 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 - Model and effort are validated together through `judgeSelection` and written atomically to `allowlist.json` as `judgeModel` + `judgeReasoningEffort` (`null` = follow the model default). If an existing explicit effort is not supported by a model selected later (including through the legacy `judgeModel` op), the server resets it to `null` and reports `reasoningEffortReset: true`.
 - Judge requests pass `reasoningEffort` when explicitly set; when unset the field is omitted so DSH applies the model's `defaultEffort` (or the adapter default). Explicit non-`off` thinking tiers no longer force `maxTokens: 256`; the DSH/model output cap is used so the reasoning and final verdict fit. `off` or unset keeps the 256-token judge output cap. A `finish=length` truncation still counts as failure: one retry, then human fallback.
 - Each model in `GET /api/auto-approve/models` now carries `reasoning: { efforts, defaultEffort }` when advertised; models without such metadata only offer **Follow model default**.
+
+## 1.0.3: DSH 0.4.0-alpha.2 compatibility and approval history across presets
+
+- **DSH 0.4.0-alpha.2 compatibility**: both Host and Client `inject` lists moved from the removed `timer` key to `std:timer`. Before this fix the host plugin stayed `pending` because its dependency was unsatisfied and the client plugin never activated, so the Approval history tab, notice strip, and auto-approve Settings section all disappeared.
+- **Manual approval history is no longer limited to the `auto-approve` (Flash) preset**: when a session uses other presets such as read-only or workspace-write, the plugin only observes the native approval waterfall from the side and records pending → approved/rejected/closed events. It does not call the judge model, does not change the approval outcome, does not enable "approve all this turn", and does not affect learning counters.
+- Observer events carry `preset` (the active permission preset name) and `path: "preset:<name>"`; they remain session-filtered and existing `events.jsonl` history stays compatible. The view title is now **Approval history**.
+- When an approval request only carries a localized `displayReason` and no `reason`, the recorded/judged text falls back to `displayReason` (Chinese preferred).
+- Fixed dispose-time cleanup removing a live preset: when a profile `permission` entry has `defaultPreset` pointing at `auto-approve`, the entry's `auto-approve` preset is no longer removed. Otherwise DSH fails with `unknown preset "auto-approve"`, the `permissionPresets` service fails to load, and the plugin can stay `pending` after a reload. Such an entry is treated as a valid configuration and left untouched.
+- Note: presets such as `danger-full-access` with `approval: never` produce no approval request and therefore no approval record; this is expected.
 
 ## New in 0.5.0-fork.5: selectable judge model
 
@@ -85,20 +96,20 @@ User data remains under `~/.dsh/auto-approve/` (`allowlist.json`, `learning.json
 The package name on npm is `dsh-approval-auto`. Once this version is published, install it with:
 
 ```sh
-dsh plugin --profile desktop add dsh-approval-auto@1.0.2
+dsh plugin --profile desktop add dsh-approval-auto@1.0.3
 ```
 
-Replace `desktop` with your profile name. Omitting `@1.0.2` installs the registry `latest`; pin an exact version for reproducible environments.
+Replace `desktop` with your profile name. Omitting `@1.0.3` installs the registry `latest`; pin an exact version for reproducible environments.
 
 ### From GitHub (alternative)
 
 You can also install the pinned release tag directly:
 
 ```sh
-dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.2
+dsh plugin --profile desktop add github:Lartorias/dsh-approval-gate-fork#v1.0.3
 ```
 
-Replace `desktop` with your profile name. Pinning `#v1.0.2` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, this command is unavailable; use npm or the local development install instead.
+Replace `desktop` with your profile name. Pinning `#v1.0.3` selects the verified release; `main` tracks development and is not recommended as a stable install source. If the tag has not been pushed to GitHub yet, this command is unavailable; use npm or the local development install instead.
 
 If the upstream `dsh-approval-gate` bundle is installed, remove it first so only one approval gate is mounted:
 
@@ -140,7 +151,7 @@ This records a `link:` dependency in the profile, which is suitable for developm
 npm test
 ```
 
-The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains seven groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions), the clean-exit suite (bundle-layer preset, no runtime profile writes, legacy whole-entry/preset-only/custom-preserved/CRLF cleanup, disposal backup), the model-select suite (catalog endpoint, provider grouping, save validation, actual judge request switching, reset to follow-global, unrelated rule writes preserving the selection), and the reasoning-effort suite (catalog metadata, atomic model+effort validation/save, request `reasoningEffort`/output-cap behavior, reset when switching to a model without that tier).
+The test suite uses a temporary `DSH_HOME` and a mock Cordis context; it makes no real model requests and does not modify local approval data. It contains eight groups: the original 6 regression scenarios, config corruption/backup recovery (4 cases), hardening tests (parser negatives, reasoning/truncation, Windows/Chinese paths, rule guardrails, exact-hash learning, revert idempotency/concurrency, event pagination), the turn-grant suite (pending precondition, arming/activation, later auto approvals, manual revoke, rejection never activates, `turn/end` expiry, client takeover assertions), the clean-exit suite (bundle-layer preset, no runtime profile writes, legacy whole-entry/preset-only/custom-preserved/CRLF cleanup, disposal backup), the model-select suite (catalog endpoint, provider grouping, save validation, actual judge request switching, reset to follow-global, unrelated rule writes preserving the selection), the reasoning-effort suite (catalog metadata, atomic model+effort validation/save, request `reasoningEffort`/output-cap behavior, reset when switching to a model without that tier), and the record-all suite (`std:timer` compatibility injection; non-auto preset allowed/rejected/cancelled/unavailable/downstream-error/displayReason-only/preset-lookup-failure/pre-aborted cases; auto-approve regression; events API visibility).
 
 ## License
 

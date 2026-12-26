@@ -700,8 +700,8 @@ window.__ModuleLoader__.load({
 
       return React.createElement('div', { className: 'ag-view' },
         React.createElement('div', { className: 'ag-view-head' },
-          React.createElement('div', { className: 'ag-view-title' }, '自动放行审批'),
-          React.createElement('div', { className: 'ag-view-sub' }, '本会话中自动放行与人工审批的记录（最新在上）'),
+          React.createElement('div', { className: 'ag-view-title' }, '审批记录'),
+          React.createElement('div', { className: 'ag-view-sub' }, '本会话中自动放行与人工审批（含其他权限预设）的记录（最新在上）'),
         ),
         React.createElement('div', { className: 'ag-snap-bar' },
           React.createElement('span', null,
@@ -1321,7 +1321,9 @@ window.__ModuleLoader__.load({
     }
 
     const plugin = {
-      inject: ['timer'],
+      // DSH 0.4.0-alpha.2 起 timer 服务键迁移为 std:timer；旧键会使客户端插件不激活，
+      // 导致审批记录页签、提示条和设置页都不注册。
+      inject: ['std:timer'],
       async apply(ctx) {
         const slots = ctx.get('slots')
         if (slots === undefined) return

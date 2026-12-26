@@ -141,6 +141,25 @@ const ENTRY = [
   assert.equal(fallback.configured, false)
 }
 
+// ── 7b. a permission entry whose defaultPreset points at auto-approve is a valid configuration, not legacy residue:
+//        removing the preset would make DSH fail with `unknown preset "auto-approve"` and block the plugin ──
+{
+  const withDefault = ENTRY + '\n' + PRESET + '\n    defaultPreset: auto-approve\n'
+  const quoted = ENTRY + '\n' + PRESET + '\n    defaultPreset: "auto-approve"\n'
+  for (const text of [withDefault, quoted]) {
+    const res = removeLegacyAutoApproveBlock(text)
+    assert.equal(res.changed, false, 'entry with defaultPreset auto-approve must never lose its auto-approve preset')
+    assert.equal(res.reason, 'default-preset-references-auto-approve')
+    assert.equal(res.text, text)
+    assert.equal(res.removedEntry, false)
+  }
+  const otherDefault = ENTRY + '\n' + PRESET + '\n    defaultPreset: workspace-write\n'
+  const res = removeLegacyAutoApproveBlock(otherDefault)
+  assert.equal(res.changed, true, 'a different defaultPreset does not reference auto-approve, legacy preset can still be cleaned')
+  assert.equal(res.text.includes('auto-approve'), false)
+  assert.equal(res.text.includes('defaultPreset: workspace-write'), true)
+}
+
 // ── 8. dispose-time cleanup (new module instance with its own profile) removes the legacy block and keeps a backup ──
 {
   const home2 = join(TEST_HOME, 'dispose-home')
